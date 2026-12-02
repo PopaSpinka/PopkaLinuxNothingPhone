@@ -1,0 +1,29 @@
+# Служба железа naomid (системная, root). Ставится tools/phone install в /etc/systemd/system/.
+# Программа — копия из сборки в /usr/local/lib/naomi (служба root не запускается из домашней папки).
+[Unit]
+Description=PopkaLinuxNothingPhone — служба железа naomid
+After=dbus.service NetworkManager.service ModemManager.service upower.service bluetooth.service
+
+[Service]
+Type=dbus
+BusName=org.naomi.Phone
+# состояние (громкость, Bluetooth, сотовая сеть) — /var/lib/naomi/state
+StateDirectory=naomi/state
+# звук — в сеансе пользователя: службе нужен его ключ PulseAudio, открываемый на запись; копия — в /run/naomid
+RuntimeDirectory=naomid
+RuntimeDirectoryMode=0700
+ExecStartPre=-+/usr/bin/install -m 600 /home/@NAOMI_USER@/.config/pulse/cookie /run/naomid/pulse-cookie
+ExecStart=/usr/local/lib/naomi/naomid
+# заряд батареи (docs/BATTERY.md): служба может попросить прошивку не заряжать. Если служба зависла — systemd её
+# перезапустит (она отмечается раз в 30 с); если остановлена или убита — заряд разрешается обратно
+WatchdogSec=180
+NotifyAccess=main
+ExecStopPost=-/usr/local/lib/naomi/naomid --charge-on
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,75 @@
+#!/bin/bash
+# Ядро телефона с нашими правками (docs/KERNEL.md). Рецепт — device/kernel/: *.patch и config-changes.
+#   tools/kernel status   — какое ядро на телефоне, закреплено ли, есть ли правка заряда
+#   tools/kernel update   — обновить рецепты системы в виртуалке (pmaports) и показать, какое ядро там сейчас
+#   tools/kernel build    — собрать пакет ядра: исходники системы + наш рецепт; пакет — в images/ (≈ 17 минут)
+#   tools/kernel install  — поставить собранный пакет на телефон и закрепить версию (нужен NAOMI_SUDO=пароль)
+# Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
+# (7.2.9-r3 → 7.2.9-r103): по ней видно, что ядро наше, и обновление системы его не заменит.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PKG=linux-postmarketos-qcom-sc7280
+PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+PROJECT="$PWD"
+vm() { limactl shell nura -- bash -lc "$1"; }
+APORT='$HOME/.local/var/pmbootstrap/cache_git/pmaports/device/community/'"$PKG"
+
+case "${1:-}" in
+status)
+    "${SSH[@]}" "echo \"ядро: \$(uname -r) \$(uname -v | cut -d' ' -f1)\"
+        echo \"пакет: \$(apk info -e -v $PKG 2>/dev/null || echo 'не найден')\"
+        echo \"закреплено: \$(grep -o '$PKG[^ ]*' /etc/apk/world || echo нет)\"
+        ls /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/battmgr_raw >/dev/null 2>&1 \
+            && echo 'правка заряда: есть' || echo 'правка заряда: НЕТ — заряд не управляется'"
+    ;;
+update)
+    vm "pmbootstrap -y pull 2>&1 | tail -3; cd $APORT && git checkout -q -- . && grep -E '^pkg(ver|rel)=' APKBUILD"
+    ;;
+build)
+    ls device/kernel/*.patch >/dev/null
+    vm "set -e
+        cd $APORT
+        git checkout -q -- . && git clean -qfd .            # чистый рецепт системы
+        up=\$(sed -n 's/^pkgrel=//p' APKBUILD)
+        [ \"\$up\" -lt 100 ] || { echo 'выпуск уже ≥ 100: рецепт не от системы?' >&2; exit 1; }
+        for p in '$PROJECT'/device/kernel/*.patch; do      # наши правки — в список исходников
+            cp \"\$p\" . && sed -i \"s|^\\t\\\$_config\$|\\t\\\$_config\\n\\t\$(basename \"\$p\")|\" APKBUILD
+        done
+        cfg=config-postmarketos-qcom-sc7280.aarch64         # наши настройки — поверх конфига системы
+        grep -v '^#' '$PROJECT'/device/kernel/config-changes | grep . | while read -r line; do
+            key=\${line%%=*}
+            grep -q \"\$key\" \$cfg || { echo \"в конфиге системы нет \$key\" >&2; exit 1; }
+            sed -i \"/^# \$key is not set/d; /^\$key=/d\" \$cfg
+            echo \"\$line\" >> \$cfg
+        done
+        sed -i \"s/^pkgrel=.*/pkgrel=\$((up + 100))/\" APKBUILD
+        echo \"собираю \$(sed -n 's/^pkgver=//p' APKBUILD)-r\$((up + 100))\"
+        pmbootstrap -y checksum $PKG >/dev/null 2>&1
+        pmbootstrap -y build --force $PKG 2>&1 | tail -4"
+    apk=$(vm "ls -t \$HOME/.local/var/pmbootstrap/packages/*/aarch64/$PKG-*-r1[0-9][0-9].apk | head -1")
+    mkdir -p images
+    vm "cat $apk" > "images/$(basename "$apk")"
+    echo "готово: images/$(basename "$apk")"
+    ;;
+install)
+    apk=$(ls -t images/$PKG-*-r1[0-9][0-9].apk | head -1)
+    ver=$(basename "$apk" .apk); ver=${ver#$PKG-}
+    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$apk" "$PHONE:/tmp/kernel.apk"
+    # ставим пакет (система сама соберёт загрузочный образ и запишет его в раздел boot) и закрепляем версию:
+    # «apk upgrade» дальше обновляет всё, кроме ядра
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+        set -e
+        apk add --allow-untrusted /tmp/kernel.apk 2>&1 | tail -15
+        sed -i \"/^$PKG/d\" /etc/apk/world; echo \"$PKG=$ver\" >> /etc/apk/world
+        rm -f /tmp/kernel.apk
+        echo \"закреплено: \$(grep $PKG /etc/apk/world)\"'"
+    echo "поставлено $ver. Ядро сменится после перезагрузки; потом — tools/kernel status"
+    ;;
+*)
+    sed -n '2,8p' "$0"
+    exit 1
+    ;;
+esac

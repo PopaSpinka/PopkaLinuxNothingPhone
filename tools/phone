@@ -1,0 +1,102 @@
+#!/bin/bash
+# Работа с телефоном с Mac по SSH (Wi-Fi). Описание — docs/PORT.md.
+#   tools/phone build   — скопировать shell/ на телефон и собрать
+#   tools/phone install — поставить службы: оболочку и системную часть (naomid, шина, яркость)
+#   tools/phone run     — (пере)запустить оболочку на экране
+#   tools/phone stop    — остановить оболочку
+#   tools/phone shot    — скриншот экрана в shots/
+#   tools/phone tap X Y / swipe X1 Y1 X2 Y2 [мс] — касание и жест (пиксели панели)
+#   tools/phone pinch X Y R1 R2 [мс] — щипок двумя пальцами вокруг точки
+#   tools/phone key power|volup|voldown — кнопка телефона
+#   tools/phone bench [сценарий] — прогон плавности: касания и счёт кадров
+#   tools/phone log     — журнал оболочки
+#   tools/phone update-seed — довезти с Mac старые версии пакетов для возврата после обновления (docs/UPDATE.md)
+#   tools/phone ssh     — зайти на телефон
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "$PHONE")
+RT='export XDG_RUNTIME_DIR=/run/user/$(id -u);'
+
+case "${1:-}" in
+build)
+    "${SSH[@]}" 'mkdir -p ~/naomi/src ~/.local/share/fonts'
+    rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" shell/ "$PHONE:naomi/src/"
+    rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" assets/fonts/ "$PHONE:.local/share/fonts/"
+    # исходные картинки обоев («Темы» → «Обои»); без --delete: то, что положено на телефон руками, остаётся
+    "${SSH[@]}" 'mkdir -p ~/.local/share/naomi/wallpapers'
+    rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" assets/wallpapers/ "$PHONE:.local/share/naomi/wallpapers/"
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-tap device/naomi-bench "$PHONE:naomi/"
+    # запасной шрифт для Google Sans Flex (кириллица — из Google Sans)
+    "${SSH[@]}" 'mkdir -p ~/.config/fontconfig/conf.d'
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/fonts-naomi.conf "$PHONE:.config/fontconfig/conf.d/60-naomi.conf"
+    "${SSH[@]}" 'fc-cache; cd ~/naomi && { [ -f build/build.ninja ] || cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null; } && ninja -C build'
+    ;;
+install)
+    # службы: оболочка (пользователя, автозапуск) и системная часть — naomid, шина, яркость, кнопка питания.
+    # Системной части нужен root: пароль sudo спросит телефон (или NAOMI_SUDO=пароль в окружении)
+    "${SSH[@]}" 'mkdir -p ~/.config/systemd/user ~/naomi/device'
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-shell.service device/naomi-pulseaudio.service "$PHONE:.config/systemd/user/"
+    rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/ "$PHONE:naomi/device/"
+    "${SSH[@]}" "$RT"' systemctl --user daemon-reload; systemctl --user enable naomi-shell; systemctl --user enable --now naomi-pulseaudio'
+    if [ -n "${NAOMI_SUDO:-}" ]; then
+        printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh ~/naomi/device/install-system.sh ~/naomi/build'
+    else
+        ssh -t "$PHONE" 'sudo sh ~/naomi/device/install-system.sh ~/naomi/build'
+    fi
+    ;;
+run)
+    "${SSH[@]}" "$RT"' systemctl --user restart naomi-shell; sleep 2; systemctl --user is-active naomi-shell'
+    ;;
+stop)
+    "${SSH[@]}" "$RT"' systemctl --user stop naomi-shell'
+    ;;
+shot)
+    mkdir -p shots
+    out="shots/$(date +%Y%m%d-%H%M%S).png"
+    "${SSH[@]}" "$RT"' rm -f /tmp/naomi-shot.png; systemctl --user kill -s USR2 naomi-shell; for i in 1 2 3 4 5 6; do [ -s /tmp/naomi-shot.png ] && break; sleep 1; done'
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$PHONE:/tmp/naomi-shot.png" "$out"
+    echo "$out"
+    ;;
+tap|swipe|key|pinch)
+    # key power|volup|voldown — кнопка телефона
+    # касание или жест в пикселях панели (1080 × 2400): tap X Y; swipe X1 Y1 X2 Y2 [мс]
+    # pinch X Y R1 R2 [мс] — два пальца: расстояние от точки меняется с R1 до R2 (увеличение — R2 больше)
+    [ "$1" = key ] || [ "$1" = pinch ] || shift
+    "${SSH[@]}" "python3 ~/naomi/naomi-tap $*"
+    ;;
+bench)
+    # прогон плавности (docs/SMOOTH.md): bench [часть имени сценария …]
+    shift
+    "${SSH[@]}" "python3 ~/naomi/naomi-bench $*"
+    ;;
+log)
+    "${SSH[@]}" "$RT"' journalctl --user -u naomi-shell --no-pager -o cat -n '"${2:-80}"
+    ;;
+update-seed)
+    # «Обновления» перед установкой сохраняют старые версии пакетов, чтобы было что вернуть. Пакеты, поставленные
+    # ещё при сборке образа, на телефоне не лежат — они есть в виртуалке nura (запас pmbootstrap). Нужен NAOMI_SUDO.
+    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
+    need=$(printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" /usr/local/lib/naomi/naomi-update missing')
+    [ -n "$need" ] || { echo "всё нужное на телефоне уже есть"; exit 0; }
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    for nv in $need; do
+        f=$(limactl shell nura -- bash -lc "ls \$HOME/.local/var/pmbootstrap/cache_apk_aarch64/$nv.*.apk 2>/dev/null | head -1")
+        [ -n "$f" ] || { echo "в виртуалке нет $nv — вернуть его будет нечем" >&2; exit 1; }
+        limactl shell nura -- cat "$f" > "$tmp/$(basename "$f")"
+    done
+    "${SSH[@]}" 'rm -rf /tmp/naomi-seed; mkdir /tmp/naomi-seed'
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$tmp"/*.apk "$PHONE:/tmp/naomi-seed/"
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh -c "install -m 644 -o root -g root /tmp/naomi-seed/*.apk /var/cache/apk/ && rm -rf /tmp/naomi-seed"'
+    echo "довезено: $(echo "$need" | wc -w | tr -d ' ') пакетов"
+    ;;
+ssh)
+    shift
+    exec ssh "$PHONE" "$@"
+    ;;
+*)
+    sed -n '2,14p' "$0"
+    exit 1
+    ;;
+esac

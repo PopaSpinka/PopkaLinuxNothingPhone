@@ -1,0 +1,27 @@
+# Оболочка PopkaLinuxNothingPhone на Nothing Phone 1 (Nura). Служба пользователя: ставится в ~/.config/systemd/user/
+# командой `tools/phone install`. Стартует при загрузке — нужен `loginctl enable-linger` (docs/PORT.md).
+[Unit]
+Description=PopkaLinuxNothingPhone — оболочка
+After=dbus.socket naomi-pulseaudio.service
+Wants=naomi-pulseaudio.service
+
+[Service]
+WorkingDirectory=%h/naomi/build/app
+ExecStart=%h/naomi/build/app/naomi-shell
+# экран: штатный eglfs_kms из Qt (KMS + Mesa)
+Environment=QT_QPA_PLATFORM=eglfs
+Environment=QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+Environment=QT_QPA_EGLFS_KMS_ATOMIC=1
+# плотность: 1080 пикселей = 393 точки
+Environment=QT_SCALE_FACTOR=2.75
+# кадры программ — через linux-dmabuf (старого wl_drm в Mesa больше нет)
+Environment=QT_WAYLAND_CLIENT_BUFFER_INTEGRATION=linux-dmabuf-unstable-v1
+# счёт кадров для замеров плавности (tools/phone bench, docs/SMOOTH.md)
+Environment=NAOMI_FRAMESTATS=1
+# код 75 — «перезапусти» (смена настроек экрана), остальное — падение
+Restart=on-failure
+RestartForceExitStatus=75
+RestartSec=1
+
+[Install]
+WantedBy=default.target

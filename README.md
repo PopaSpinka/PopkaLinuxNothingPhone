@@ -1,0 +1,120 @@
+# PopkaLinuxNothingPhone
+
+**A Nothing Phone (1) running real Linux with a shell written from scratch.** No Android underneath: mainline
+drivers, Nura (postmarketOS), and my own interface on top.
+
+[Русская версия](README.ru.md) · [Install](docs/INSTALL.en.md) · [Changelog](CHANGELOG.md) ·
+[YouTube](https://www.youtube.com/@PopaSpinka) · [Telegram](https://t.me/+Ekb7_o51208wNWE6)
+
+![Always-On Display, home screen, Settings, Battery and Updates](docs/screens/hero.png)
+
+## What this is
+
+I am building my own Linux phone. I picked the Nothing Phone (1) because I like how it looks and because it is
+a good base for a full Linux phone. The phone arrived on December 1, 2026. One day later it was running Linux
+and my shell. This repository is that start, and I am not going to drop it.
+
+The goal is a phone I can use every day, and around it my own ecosystem: **phone, watch and desktop computer,
+all on Linux, all connected, all driven by my own agent.**
+
+## Read this first
+
+- **I am a vibe coder.** I do not understand code. Everything here is written by Claude from Anthropic
+  (Opus 5.5 and Fable 5.2). I describe what I want, the AI writes it, I test it on the real phone.
+  These models are what make this dream possible for me.
+- **I do not vouch for the security of this system.** Do not keep anything important on a phone running it.
+- **No banking apps, no Uber, no other service apps.** It is a unique system, they will never run here.
+  That is fine with me: I keep a second phone (an iPhone) for banks. This phone gets its own SIM card and
+  accounts with nothing valuable in them, so a break-in would not hurt.
+- **It is early.** Sound, calls and vibration do not work yet. Flashing erases the phone. You do it at your own risk.
+
+## What works today
+
+| Works | Not yet |
+|---|---|
+| Own shell at boot, 120 Hz, touch, inertial scrolling | Sound output |
+| Always-On Display, double tap to wake | Calls |
+| Settings with live data: network, display, sound, themes, battery, system | Vibration, fingerprint |
+| Wi-Fi and Bluetooth (status, lists) | Networking over the USB cable |
+| Wallpaper you move and zoom with your fingers | Camera (not tested) |
+| Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
+| System updates from the shell, with rollback | |
+| **Desktop-computer mode for the battery**: the phone lives on the cable and holds 45–55 % so the battery does not wear out. Done with my own patched kernel | |
+
+Details, honestly marked as "tested" and "not tested": [docs/STATUS.md](docs/STATUS.md) and
+[docs/HARDWARE.md](docs/HARDWARE.md) (in Russian).
+
+<details>
+<summary><b>All screens</b></summary>
+
+![All screens of the shell](docs/screens/all-screens.png)
+
+</details>
+
+## Roadmap
+
+- [ ] **Wireless desktop.** This phone has no video output over the cable in hardware, so a full desktop on a
+      monitor has to go over the air. How it looked on my previous phone: [PopkaPhone](https://github.com/PopaSpinka/PopkaPhone).
+- [ ] **My watch.** ESP32-S3 watches fully supported and synced with the phone. The editor I build watch
+      screens with: [PopkaStudio](https://github.com/PopaSpinka/PopkaStudio).
+- [ ] **My desktop computer** in the same ecosystem, everything talking to everything.
+- [ ] **My own agent** that controls all of it.
+- [ ] **My own apps** for the phone.
+- [ ] **Drivers**: sound, calls, vibration, camera, Glyph lights.
+- [ ] **Power use**: make the battery last.
+- [ ] A ready-to-flash image, so nobody has to build anything.
+
+Everything will live in this one repository and grow here.
+
+## Install
+
+Short version. The full step-by-step guide is in [docs/INSTALL.en.md](docs/INSTALL.en.md).
+
+1. Update the phone to Nothing OS 3.2 and unlock the bootloader. **This erases the phone.**
+2. Build the Nura image for `nothing-spacewar` with `pmbootstrap` and flash it with `fastboot`.
+3. Connect the phone to Wi-Fi and log in over SSH.
+4. From this repository on your computer:
+   ```bash
+   tools/phone build
+   ```
+   ```bash
+   tools/phone install
+   ```
+   ```bash
+   tools/phone run
+   ```
+5. Optional, for battery charge control: install the patched kernel from the
+   [latest release](https://github.com/PopaSpinka/PopkaLinuxNothingPhone/releases/latest) with `tools/kernel install`.
+
+I did all of this from a Mac. The docs describe exactly what I did, including what went wrong.
+
+## How this repository is updated
+
+Work happens privately. This public repository receives finished releases only: each release is one commit
+with a checked snapshot, so there is no day-to-day commit history here. The code is not hidden, every release
+contains all of it.
+
+## Support the project
+
+If you like the idea:
+
+- **Star the repository.** It really helps.
+- **Subscribe on YouTube:** <https://www.youtube.com/@PopaSpinka>
+- **Join the Telegram group:** <https://t.me/+Ekb7_o51208wNWE6>
+- **Donate** towards the AI subscription:
+  [GitHub Sponsors](https://github.com/sponsors/PopaSpinka) ·
+  [Buy Me a Coffee](https://buymeacoffee.com/popaspinka) ·
+  [Boosty](https://boosty.to/popaspinka)
+
+Why donations: all of this is written with an AI subscription. The $100 a month plan is not enough for me,
+I run out of it. The $200 plan gives twice as much, which means the project moves at least twice as fast.
+Every donation goes into that subscription and nothing else.
+
+The project is free and has no commercial side. Take it, fork it, adapt it to your own phone.
+
+## License
+
+[MIT](LICENSE): do whatever you want, just keep the author's name. Fonts, kernel patches and a few
+third-party headers keep their own licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Made by [PopaSpinka](https://github.com/PopaSpinka). Not affiliated with Nothing.

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# Прогон плавности оболочки на телефоне (docs/SMOOTH.md): подаёт касания в тачскрин и считает кадры, которые
+# оболочка реально вывела (FrameMeter, /tmp/naomi-frames.txt). Зовётся через tools/phone bench [имя сценария …].
+# На время прогона оболочка рисует каждый период панели (файл /tmp/naomi-spin, frame_meter.h): любая пауза между
+# кадрами длиннее 1,5 периода — пропуск. Считается, пока палец на экране («палец») и 1,2 с после («после»).
+# -v — показать каждую паузу: где и когда.
+import fcntl, glob, os, struct, sys, time
+
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+ABS_SLOT, ABS_MAJOR, ABS_X, ABS_Y, ABS_ID = 0x2f, 0x30, 0x35, 0x36, 0x39
+BTN_TOUCH = 0x14a
+W, H = 1080, 2400
+REQ, DUMP = '/tmp/naomi-frames.req', '/tmp/naomi-frames.txt'
+
+def touch_fd():
+    for name in glob.glob('/sys/class/input/event*/device/name'):
+        if open(name).read().strip() == 'fts_ts':
+            return os.open('/dev/input/' + name.split('/')[4], os.O_RDWR)
+    sys.exit('тачскрин fts_ts не найден')
+
+FD = touch_fd()
+def absmax(code):
+    return struct.unpack('6i', fcntl.ioctl(FD, 0x80184540 + code, b'\0' * 24))[2]
+MX, MY = absmax(ABS_X), absmax(ABS_Y)
+def ev(t, c, v):
+    os.write(FD, struct.pack('llHHi', 0, 0, t, c, v))
+
+def now():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+def gesture(points, hold_end=0.0):
+    """points: [(x, y, секунд от начала)]. Палец идёт по ломаной, событие каждые ~4 мс (как тачскрин 240 Гц).
+    Возвращает (нс касания, нс отпускания)."""
+    ev(EV_ABS, ABS_SLOT, 0)
+    ev(EV_ABS, ABS_ID, int(time.time() * 10) % 60000 + 1)
+    ev(EV_ABS, ABS_MAJOR, 8)
+    ev(EV_KEY, BTN_TOUCH, 1)
+    t0 = time.monotonic()
+    down = now()
+    total = points[-1][2]
+    while True:
+        t = time.monotonic() - t0
+        if t >= total:
+            t = total
+        for i in range(1, len(points)):
+            if t <= points[i][2] or i == len(points) - 1:
+                (x1, y1, a), (x2, y2, b) = points[i - 1], points[i]
+                k = 0 if b <= a else min(1.0, max(0.0, (t - a) / (b - a)))
+                x, y = x1 + (x2 - x1) * k, y1 + (y2 - y1) * k
+                break
+        ev(EV_ABS, ABS_X, round(x * MX / (W - 1)))
+        ev(EV_ABS, ABS_Y, round(y * MY / (H - 1)))
+        ev(EV_SYN, 0, 0)
+        if t >= total:
+            break
+        time.sleep(0.004)
+    if hold_end:
+        time.sleep(hold_end)
+    ev(EV_ABS, ABS_ID, -1)
+    ev(EV_KEY, BTN_TOUCH, 0)
+    ev(EV_SYN, 0, 0)
+    return down, now()
+
+def tap(x, y):
+    return gesture([(x, y, 0), (x, y, 0.05)])
+
+def frames():
+    try:
+        os.remove(DUMP)
+    except FileNotFoundError:
+        pass
+    open(REQ, 'w').close()
+    for _ in range(50):
+        time.sleep(0.1)
+        if os.path.exists(DUMP) and not os.path.exists(REQ):
+            break
+    else:
+        sys.exit('оболочка не отдала кадры: запущена ли она с NAOMI_FRAMESTATS=1?')
+    lines = open(DUMP).read().split()
+    return int(lines[1]), [int(v) for v in lines[2:]]
+
+SPIN = '/tmp/naomi-spin'
+LONG = []   # (сценарий, фаза, мс от начала касания, пауза мс) — куда смотреть
+
+def analyse(period, ts, windows, name=''):
+    """windows: [(нс касания, нс отпускания)] → паузы между кадрами, пока палец на экране и 1,2 с после.
+    Замер «строго»: оболочка рисует каждый период, любая пауза длиннее 1,5 периода — пропуск."""
+    drag, coast = [], []
+    for down, up in windows:
+        for phase, out, a in (('палец', drag, [t for t in ts if down <= t <= up]),
+                              ('после', coast, [t for t in ts if up < t <= up + 1_200_000_000])):
+            for i in range(1, len(a)):
+                g = (a[i] - a[i - 1]) / 1e6
+                out.append(g)
+                if g > 1.5 * period / 1e6:
+                    LONG.append((name, phase, (a[i - 1] - down) / 1e6, g))
+    return drag, coast
+
+def stats(gaps, period_ms):
+    if not gaps:
+        return None
+    s = sorted(gaps)
+    drops = [g for g in gaps if g > 1.5 * period_ms]
+    lost = sum(round(g / period_ms) - 1 for g in drops)
+    return dict(n=len(gaps), fps=1000 * len(gaps) / sum(gaps), p50=s[len(s) // 2], p99=s[min(len(s) - 1, int(len(s) * 0.99))],
+                max=s[-1], drops=len(drops), lost=lost)
+
+# --- сценарии: каждый возвращает окна касаний ---------------------------------------------------------------
+
+def home():           # жест «домой»: снизу вверх, быстро
+    w = [gesture([(540, 2385, 0), (540, 1500, 0.18)])]
+    time.sleep(1.0)
+    return w
+
+def open_settings():
+    w = [tap(300, 2220)]
+    time.sleep(1.2)
+    return w
+
+def scroll(speed):    # туда-сюда: speed — пикселей панели в секунду
+    w = []
+    dist = 900
+    dur = dist / speed
+    for _ in range(3):
+        w.append(gesture([(540, 1900, 0), (540, 1900 - dist, dur)]))
+        time.sleep(0.9)
+        w.append(gesture([(540, 1000, 0), (540, 1000 + dist, dur)]))
+        time.sleep(0.9)
+    return w
+
+def scroll_wiggle():  # не отпуская: вверх-вниз с разной скоростью 4 секунды
+    pts, t, y = [(540, 1700, 0)], 0, 1700
+    for d, dur in [(-700, 0.5), (600, 0.25), (-500, 0.15), (650, 0.6), (-300, 0.08), (300, 0.08), (-700, 0.3),
+                   (700, 1.0), (-600, 0.2), (550, 0.4), (-200, 0.05), (250, 0.3)]:
+        y += d; t += dur
+        pts.append((540, y, t))
+    w = [gesture(pts)]
+    time.sleep(1.0)
+    return w
+
+# Строки главного экрана «Настроек» (тема «Витрина», 1 декабря 2026): Сеть 1208, Экран 1357, Звук 1505, Темы 1653,
+# Рабочий стол 1802, Батарея 1950, Система 2099, О телефоне 2247. Wi-Fi внутри «Сети» — название слева, 150 × 1848.
+def back_gesture(row=1208):   # «назад» от левого края: открыть раздел (строка на высоте row) и вернуться, три раза
+    w = []
+    for _ in range(3):
+        w.append(tap(540, row))
+        time.sleep(0.9)
+        w.append(gesture([(8, 1300, 0), (500, 1300, 0.22)]))
+        time.sleep(0.9)
+    return w
+
+def back_slow():      # «назад» медленно, пальцем ведём переход и отпускаем за половиной
+    w = [tap(540, 1208)]
+    time.sleep(0.9)
+    w.append(gesture([(8, 1300, 0), (700, 1300, 1.2)]))
+    time.sleep(0.9)
+    return w
+
+def wifi_list():      # длинный список: «Сеть» → Wi-Fi, прокрутка 3000 пикселей/с туда-сюда, назад и ещё раз назад
+    tap(540, 1208)
+    time.sleep(0.9)
+    w = [tap(150, 1848)]
+    time.sleep(0.9)
+    w += scroll(3000)
+    for _ in range(2):
+        w.append(gesture([(8, 1300, 0), (500, 1300, 0.22)]))
+        time.sleep(0.9)
+    return w
+
+def open_close():     # открыть «Настройки» и уйти домой, три раза
+    w = []
+    for _ in range(3):
+        w += open_settings()
+        w += home()
+    return w
+
+SCENARIOS = [
+    ('открыть-закрыть', lambda: open_close()),
+    ('прокрутка 400', lambda: (open_settings(), scroll(400))[1]),
+    ('прокрутка 1500', lambda: scroll(1500)),
+    ('прокрутка 4000', lambda: scroll(4000)),
+    ('прокрутка 9000', lambda: scroll(9000)),
+    ('туда-сюда', lambda: scroll_wiggle()),
+    ('назад быстро', lambda: back_gesture()),
+    ('назад медленно', lambda: back_slow()),
+    ('список wi-fi', lambda: wifi_list()),
+    ('раздел экран', lambda: back_gesture(1357)),
+    ('раздел темы', lambda: back_gesture(1653)),
+    ('раздел стол', lambda: back_gesture(1802)),
+    ('раздел система', lambda: back_gesture(2099)),
+]
+
+def main():
+    want = [a for a in sys.argv[1:] if not a.startswith('-')]
+    open(SPIN, 'w').close()
+    time.sleep(0.6)
+    home()
+    print(f'{"сценарий":<18}{"фаза":<8}{"кадров":>7}{"к/с":>7}{"p50":>7}{"p99":>7}{"макс":>7}{"пропусков":>10}{"потеряно":>9}')
+    total = dict(n=0, drops=0, lost=0)
+    for name, run in SCENARIOS:
+        if want and not any(w in name for w in want):
+            run() if name.startswith('прокрутка 400') else None
+            continue
+        windows = run()
+        time.sleep(1.3)
+        period, ts = frames()
+        pm = period / 1e6
+        drag, coast = analyse(period, ts, windows, name)
+        for phase, gaps in (('палец', drag), ('после', coast)):
+            s = stats(gaps, pm)
+            if not s:
+                print(f'{name:<18}{phase:<8}{"—":>7}')
+                continue
+            print(f'{name:<18}{phase:<8}{s["n"]:>7}{s["fps"]:>7.1f}{s["p50"]:>7.2f}{s["p99"]:>7.2f}{s["max"]:>7.1f}{s["drops"]:>10}{s["lost"]:>9}')
+            for k in total:
+                total[k] += s[k]
+    home()
+    if os.path.exists(SPIN):
+        os.remove(SPIN)
+    else:
+        print('ВНИМАНИЕ: файл замера пропал посреди прогона (сразу после загрузки /tmp чистит система) — цифры неверны')
+    if '-v' in sys.argv:
+        for name, phase, at, g in LONG:
+            print(f'  пауза {g:6.1f} мс: {name}, {phase}, через {at:7.0f} мс от касания')
+    print(f'итого: кадров {total["n"]}, пропусков {total["drops"]}, потеряно кадров {total["lost"]}; период панели {pm:.2f} мс')
+
+main()

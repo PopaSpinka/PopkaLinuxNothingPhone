@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# Касание экрана для проверок по SSH: события пишутся прямо в устройство тачскрина (группа input).
+#   naomi-tap X Y                 — нажатие в пикселях панели
+#   naomi-tap X1 Y1 X2 Y2 [мс]    — провести пальцем (по умолчанию 300 мс)
+#   naomi-tap key power|volup|voldown — нажать кнопку телефона
+#   naomi-tap pinch X Y R1 R2 [мс] — два пальца слева и справа от точки: расстояние от неё меняется с R1 до R2
+# Ставится tools/phone build в ~/naomi/naomi-tap; зовётся через tools/phone tap / swipe.
+import fcntl, glob, os, struct, sys, time
+
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+SYN_REPORT, BTN_TOUCH = 0, 0x14a
+ABS_MT_SLOT, ABS_MT_TOUCH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2f, 0x30, 0x35, 0x36, 0x39
+PANEL = (1080, 2400)
+
+def find():
+    for name in glob.glob('/sys/class/input/event*/device/name'):
+        if open(name).read().strip() == 'fts_ts':
+            return '/dev/input/' + name.split('/')[4]
+    sys.exit('тачскрин fts_ts не найден')
+
+def absmax(fd, code):   # EVIOCGABS: value, min, max, fuzz, flat, resolution
+    buf = fcntl.ioctl(fd, 0x80184540 + code, b'\0' * 24)
+    return struct.unpack('6i', buf)[2]
+
+KEYS = {'power': ('pmic_pwrkey', 116), 'voldown': ('pmic_resin', 114), 'volup': ('gpio-keys', 115)}
+
+def key(which):
+    dev, code = KEYS[which]
+    for name in glob.glob('/sys/class/input/event*/device/name'):
+        if open(name).read().strip() == dev:
+            fd = os.open('/dev/input/' + name.split('/')[4], os.O_RDWR)
+            for v in (1, 0):
+                os.write(fd, struct.pack('llHHi', 0, 0, EV_KEY, code, v))
+                os.write(fd, struct.pack('llHHi', 0, 0, EV_SYN, SYN_REPORT, 0))
+                time.sleep(0.08)
+            return
+    sys.exit('кнопка не найдена: ' + dev)
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == 'key' and sys.argv[2] in KEYS:
+        return key(sys.argv[2])
+    if len(sys.argv) in (6, 7) and sys.argv[1] == 'pinch':
+        return pinch(*[int(v) for v in sys.argv[2:]])
+    a = [int(v) for v in sys.argv[1:]]
+    if len(a) not in (2, 4, 5):
+        sys.exit(__doc__ or 'naomi-tap X Y | X1 Y1 X2 Y2 [мс]')
+    fd = os.open(find(), os.O_RDWR)
+    mx, my = absmax(fd, ABS_MT_POSITION_X), absmax(fd, ABS_MT_POSITION_Y)
+    def ev(t, c, v):
+        os.write(fd, struct.pack('llHHi', 0, 0, t, c, v))
+    def pos(x, y):
+        ev(EV_ABS, ABS_MT_POSITION_X, round(x * mx / (PANEL[0] - 1)))
+        ev(EV_ABS, ABS_MT_POSITION_Y, round(y * my / (PANEL[1] - 1)))
+        ev(EV_SYN, SYN_REPORT, 0)
+    x1, y1 = a[0], a[1]
+    x2, y2 = (a[2], a[3]) if len(a) >= 4 else (x1, y1)
+    ms = a[4] if len(a) == 5 else (300 if len(a) == 4 else 60)
+    ev(EV_ABS, ABS_MT_SLOT, 0)
+    ev(EV_ABS, ABS_MT_TRACKING_ID, int(time.time() * 10) % 60000 + 1)
+    ev(EV_ABS, ABS_MT_TOUCH_MAJOR, 8)
+    ev(EV_KEY, BTN_TOUCH, 1)
+    steps = max(1, ms // 8)
+    for i in range(steps + 1):
+        pos(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+        time.sleep(ms / 1000 / steps)
+    ev(EV_ABS, ABS_MT_TRACKING_ID, -1)
+    ev(EV_KEY, BTN_TOUCH, 0)
+    ev(EV_SYN, SYN_REPORT, 0)
+
+def pinch(x, y, r1, r2, ms=500):
+    fd = os.open(find(), os.O_RDWR)
+    mx, my = absmax(fd, ABS_MT_POSITION_X), absmax(fd, ABS_MT_POSITION_Y)
+    def ev(t, c, v):
+        os.write(fd, struct.pack('llHHi', 0, 0, t, c, v))
+    def put(r):
+        for slot, px in ((0, x - r), (1, x + r)):
+            ev(EV_ABS, ABS_MT_SLOT, slot)
+            ev(EV_ABS, ABS_MT_POSITION_X, round(px * mx / (PANEL[0] - 1)))
+            ev(EV_ABS, ABS_MT_POSITION_Y, round(y * my / (PANEL[1] - 1)))
+        ev(EV_SYN, SYN_REPORT, 0)
+    base = int(time.time() * 10) % 60000 + 1
+    for slot in (0, 1):
+        ev(EV_ABS, ABS_MT_SLOT, slot)
+        ev(EV_ABS, ABS_MT_TRACKING_ID, base + slot)
+        ev(EV_ABS, ABS_MT_TOUCH_MAJOR, 8)
+    ev(EV_KEY, BTN_TOUCH, 1)
+    steps = max(1, ms // 8)
+    for i in range(steps + 1):
+        put(r1 + (r2 - r1) * i / steps)
+        time.sleep(ms / 1000 / steps)
+    for slot in (0, 1):
+        ev(EV_ABS, ABS_MT_SLOT, slot)
+        ev(EV_ABS, ABS_MT_TRACKING_ID, -1)
+    ev(EV_KEY, BTN_TOUCH, 0)
+    ev(EV_SYN, SYN_REPORT, 0)
+
+if __name__ == "__main__":
+    main()

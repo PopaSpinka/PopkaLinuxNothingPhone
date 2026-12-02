@@ -1,0 +1,15 @@
+# Проверка после обновления системы (docs/UPDATE.md). Запускается при загрузке, только если перед перезагрузкой
+# ставились обновления (есть файл pending): ждёт Wi-Fi 5 минут; нет — возвращает прежние пакеты и перезагружает.
+# Отдельно от naomid нарочно: должна сработать, даже если обновление сломало саму службу железа.
+[Unit]
+Description=PopkaLinuxNothingPhone — проверка после обновления системы
+After=NetworkManager.service
+ConditionPathExists=/var/lib/naomi/update/pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/naomi/naomi-update postcheck
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

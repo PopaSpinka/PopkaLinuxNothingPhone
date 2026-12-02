@@ -1,0 +1,316 @@
+#!/bin/sh
+# Обновление системы телефона без ядра (docs/UPDATE.md). Работает от root; ставится в /usr/local/lib/naomi/.
+# Зовёт его служба naomid (кнопки в «Настройках» → «Система» → «Обновления»), можно и руками по SSH:
+#   naomi-update check       — скачать свежие списки пакетов и посчитать, что обновится (ничего не ставит)
+#   naomi-update install     — сохранить старые версии для возврата и поставить обновления (без ядра)
+#   naomi-update rollback    — вернуть версии, сохранённые перед последним обновлением
+#   naomi-update postcheck   — после перезагрузки: ждать Wi-Fi 5 минут; нет — вернуть как было и перезагрузить
+#   naomi-update missing     — каких старых версий нет на телефоне (их довозит с Mac «tools/phone update-seed»)
+#   naomi-update status      — показать состояние
+# Состояние — /var/lib/naomi/update/: state (ключ=значение), packages, news, rollback/, log. naomid только читает.
+# Ядро (linux-postmarketos-qcom-sc7280) закреплено в /etc/apk/world и ставится только tools/kernel (docs/KERNEL.md):
+# если ядро не закреплено или попало в список — установка отказывается работать.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+DIR=/var/lib/naomi/update
+PKG=linux-postmarketos-qcom-sc7280
+CACHE=/var/cache/apk
+FEED=https://nura.eco/edge/feed.atom
+WORLD=/etc/apk/world
+OWNER=@NAOMI_USER@
+TAB=$(printf '\t')
+# только для проб по SSH: NAOMI_UPDATE_ONLY="tuned tuned-ppd" — обновить лишь эти пакеты (и то, что им нужно)
+ONLY=${NAOMI_UPDATE_ONLY:-}
+# от этих программ (имя исходного пакета) зависят загрузка, сеть, вход по сети и картинка оболочки
+IMPORTANT='systemd|wpa_supplicant|iwd|networkmanager|openssh|dbus|dbus-broker|musl|busybox|apk-tools|openssl|util-linux|eudev|postmarketos-base|postmarketos-initramfs|postmarketos-mkinitfs|boot-deploy|mesa|qt6-.*|device-nothing-.*|firmware-.*|linux-firmware|soc-qcom.*|sudo-rs|linux-pam'
+
+mkdir -p "$DIR"
+STATE=$DIR/state
+[ -f "$STATE" ] || : > "$STATE"
+
+# одно значение в файле состояния; файл заменяется целиком — naomid не видит его наполовину записанным
+put() {
+    { grep -v "^$1=" "$STATE"; printf '%s=%s\n' "$1" "$2"; } > "$STATE.tmp"
+    mv "$STATE.tmp" "$STATE"
+}
+get() { sed -n "s/^$1=//p" "$STATE" | tail -1; }
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$DIR/log"; }
+fail() {
+    log "ОШИБКА: $*"
+    put error "$*"
+    put state failed
+    exit 1
+}
+lock() {
+    exec 9> /run/naomi-update.lock
+    flock -n 9 || { echo "обновление уже идёт" >&2; exit 2; }
+}
+
+kernel_info() {
+    inst=$(apk query --installed --fields version "$PKG" 2>/dev/null | sed -n 's/^Version: //p' | head -1)
+    put kernel_ver "$(uname -r) $(uname -v | cut -d' ' -f1)"
+    put kernel_pkg "$inst"
+    if ls /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/battmgr_raw > /dev/null 2>&1; then put kernel_ours 1; else put kernel_ours 0; fi
+    if grep -q "^$PKG=" "$WORLD"; then put kernel_pinned 1; else put kernel_pinned 0; fi
+    # ядро в репозитории системы: наш выпуск на 100 больше системного (7.2.9-r3 → 7.2.9-r103)
+    new=""
+    base=${inst%-r*}; rel=${inst##*-r}
+    case "$rel" in ''|*[!0-9]*) rel=0 ;; esac
+    [ "$rel" -ge 100 ] && rel=$((rel - 100))
+    for v in $(apk policy "$PKG" 2>/dev/null | awk '/^  [^ ]/ { v = $1; sub(":$", "", v) } /https?:/ { print v }' | sort -u); do
+        [ "$(apk version -t "$v" "$base-r$rel" 2>/dev/null)" = ">" ] && new=$v
+    done
+    put kernel_new "$new"
+}
+
+# что обновится: $DIR/packages — имя, старая версия, новая, исходный пакет, пометки (imp, pre), действие
+scan() {
+    sim=$(apk upgrade --simulate --no-interactive $ONLY 2>&1)
+    if [ $? -ne 0 ] || printf '%s\n' "$sim" | grep -q '^ERROR'; then
+        log "проба обновления: $sim"
+        put error "система не может подобрать пакеты: $(printf '%s\n' "$sim" | grep -A3 '^ERROR' | tr '\n' ' ' | cut -c1-300)"
+        return 1
+    fi
+    printf '%s\n' "$sim" | sed -n -E "s/^\([ 0-9]+\/[0-9]+\) (Upgrading|Installing|Purging|Downgrading|Replacing|Reinstalling) ([^ ]+) \((.*)\)\$/\1${TAB}\2${TAB}\3/p" > "$DIR/sim"
+    names=$(cut -f2 "$DIR/sim" | tr '\n' ' ')
+    : > "$DIR/origins"
+    [ -n "$names" ] && apk query --fields name,origin $names 2>/dev/null \
+        | awk '/^Name: / { n = $2 } /^Origin: / { print n "\t" $2 }' | sort -u > "$DIR/origins"
+    awk -F '\t' -v imp="^($IMPORTANT)\$" '
+        NR == FNR { origin[$1] = $2; next }
+        {
+            old = ""; new = $3
+            if (index($3, " -> ")) { split($3, v, " -> "); old = v[1]; new = v[2] }
+            if ($1 == "Purging") { old = $3; new = "" }
+            o = ($2 in origin) ? origin[$2] : $2
+            flags = ""
+            if (o ~ imp) flags = flags "imp,"
+            if (new ~ /_(rc|alpha|beta|pre|git)/) flags = flags "pre,"
+            print $2 "\t" old "\t" new "\t" o "\t" flags "\t" $1
+        }' "$DIR/origins" "$DIR/sim" > "$DIR/packages.tmp"
+    mv "$DIR/packages.tmp" "$DIR/packages"
+    put count "$(wc -l < "$DIR/packages" | tr -d ' ')"
+    put important "$(awk -F '\t' '$5 != ""' "$DIR/packages" | cut -f4 | sort -u | wc -l | tr -d ' ')"
+    return 0
+}
+
+# известия о поломках в канале edge: дата, заголовок, «new» — если вышло после последнего обновления
+news() {
+    wget -q -T 15 -O "$DIR/feed.tmp" "$FEED" 2>/dev/null || return 1
+    last=$(get last_update)
+    # ни разу не обновлялись — свежими считаем известия за последние 30 дней
+    [ -n "$last" ] && [ "$last" -gt 0 ] || last=$(($(date +%s) - 30 * 86400))
+    since=$(date -d "@$last" +%F 2>/dev/null || echo 1970-01-01)
+    tr -d '\n' < "$DIR/feed.tmp" | sed 's/<entry>/\n<entry>/g' | grep '^<entry>' \
+        | sed -n -E "s/.*<title[^>]*>([^<]*)<\/title>.*<updated>([0-9-]{10}).*/\2${TAB}\1/p" \
+        | sed -e 's/&amp;/\&/g' -e "s/&#39;/'/g" -e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' | head -8 \
+        | awk -F '\t' -v since="$since" '{ print $1 "\t" $2 "\t" (($1 > since) ? "new" : "") }' > "$DIR/news.tmp"
+    [ -s "$DIR/news.tmp" ] && mv "$DIR/news.tmp" "$DIR/news"
+    rm -f "$DIR/feed.tmp"
+}
+
+# старые версии, которых нет в запасе пакетов телефона (тогда вернуть их будет нечем)
+missing() {
+    awk -F '\t' '$2 != "" { print $1 "-" $2 }' "$DIR/packages" 2>/dev/null | while read -r nv; do
+        ls "$CACHE/$nv".*.apk > /dev/null 2>&1 || echo "$nv"
+    done
+}
+
+cmd_check() {
+    lock
+    quiet=${1:-}
+    put state checking
+    put phase "проверка"
+    if ! apk update --no-interactive > /dev/null 2>&1; then
+        # автопроверка без сети — не ошибка: молча ждём следующего раза
+        [ "$quiet" = quiet ] && { put state idle; exit 0; }
+        fail "нет связи с серверами пакетов"
+    fi
+    put error ""
+    scan; ok=$?
+    kernel_info
+    news
+    put checked "$(date +%s)"
+    if [ $ok -eq 0 ]; then put state idle; else put state failed; fi
+}
+
+cmd_install() {
+    lock
+    put error ""
+    put result ""
+    put state installing
+    put phase "проверка"
+    put done 0
+    grep -q "^$PKG=" "$WORLD" || fail "ядро не закреплено — обновление остановлено. С Mac: tools/kernel install"
+    cap=$(cat /sys/class/power_supply/qcom-battmgr-bat/capacity 2>/dev/null || echo 100)
+    st=$(cat /sys/class/power_supply/qcom-battmgr-bat/status 2>/dev/null || echo Unknown)
+    [ "$cap" -lt 25 ] && [ "$st" = Discharging ] && fail "заряд $cap % без кабеля — подключите зарядку"
+    apk update --no-interactive > /dev/null 2>&1 || fail "нет связи с серверами пакетов"
+    scan || { put state failed; exit 1; }
+    kernel_info
+    total=$(get count)
+    [ "$total" -gt 0 ] || { put state idle; put checked "$(date +%s)"; exit 0; }
+    cut -f1 "$DIR/packages" | grep -qx "$PKG" && fail "в списке оказалось ядро — обновление остановлено (docs/KERNEL.md)"
+    kernel_before=$(get kernel_pkg)
+
+    # копия для возврата: старые версии пакетов, список world, загрузочный раздел
+    put phase "копия для возврата"
+    miss=$(missing | tr '\n' ' ')
+    [ -z "$miss" ] || fail "нет старых версий для возврата: $miss— с Mac: tools/phone update-seed"
+    R=$DIR/rollback.new
+    rm -rf "$R"; mkdir -p "$R"
+    cp "$WORLD" "$R/world"
+    cp "$DIR/packages" "$R/packages"
+    awk -F '\t' '$2 != "" { print $1 "-" $2 }' "$DIR/packages" | while read -r nv; do
+        cp "$(ls "$CACHE/$nv".*.apk | head -1)" "$R/" || exit 1
+    done || fail "не удалось сохранить старые версии"
+    slot=$(sed -n 's/.*androidboot.slot_suffix=\([^ ]*\).*/\1/p' /proc/cmdline)
+    dd if="/dev/disk/by-partlabel/boot$slot" of="$R/boot$slot.img" bs=4M 2>/dev/null || fail "не удалось сохранить загрузочный раздел"
+    date +%s > "$R/at"
+    rm -rf "$DIR/rollback"; mv "$R" "$DIR/rollback"
+    put rollback_at "$(cat "$DIR/rollback/at")"
+
+    put phase "установка"
+    put total "$total"
+    log "установка: $total пакетов"
+    { apk upgrade --no-interactive --no-progress --cache-packages $ONLY 2>&1; echo $? > "$DIR/rc"; } | while read -r line; do
+        printf '%s\n' "$line" >> "$DIR/log"
+        n=$(printf '%s\n' "$line" | sed -n -E 's/^\( *([0-9]+)\/[0-9]+\) (Upgrading|Installing|Purging|Downgrading|Replacing|Reinstalling) .*/\1/p')
+        [ -n "$n" ] && put done "$n"
+    done
+    rc=$(cat "$DIR/rc" 2>/dev/null || echo 1)
+    [ "$rc" = 0 ] || fail "установка прервалась (подробности — $DIR/log). Можно «Вернуть как было»"
+
+    kernel_info
+    [ "$(get kernel_pkg)" = "$kernel_before" ] || fail "пакет ядра сменился: было $kernel_before, стало $(get kernel_pkg). С Mac: tools/kernel build, tools/kernel install"
+    [ "$(get kernel_pinned)" = 1 ] || fail "ядро больше не закреплено. С Mac: tools/kernel install"
+
+    # оболочка собрана под свою версию Qt: Qt обновился — пересобрать её до перезагрузки
+    if cut -f4 "$DIR/rollback/packages" | grep -q '^qt6-'; then
+        put phase "пересборка оболочки"
+        log "Qt обновился: пересборка оболочки"
+        if su -s /bin/sh "$OWNER" -c 'cd ~/naomi && ninja -C build' >> "$DIR/log" 2>&1; then
+            install -m 755 "/home/$OWNER/naomi/build/naomid/naomid" /usr/local/lib/naomi/naomid
+        else
+            fail "Qt обновился, а оболочка не пересобралась. До перезагрузки: «Вернуть как было» или с Mac tools/phone build"
+        fi
+    fi
+
+    cat /proc/sys/kernel/random/boot_id > "$DIR/pending"
+    put last_update "$(date +%s)"
+    put checked "$(date +%s)"
+    scan
+    put phase ""
+    put reboot_boot "$(cat /proc/sys/kernel/random/boot_id)"
+    put state reboot
+    log "установка закончена, нужна перезагрузка"
+}
+
+# вернуть сохранённые версии; $1 = auto — зовёт postcheck (сам перезагрузит)
+do_rollback() {
+    R=$DIR/rollback
+    ls "$R"/*.apk > /dev/null 2>&1 || return 1
+    log "возврат: $(ls "$R"/*.apk | wc -l) пакетов"
+    # ставим файлами, потом возвращаем прежний список world: пометок о версиях не остаётся. --allow-untrusted:
+    # пакеты репозитория systemd у Nura сами не подписаны доверенным ключом (apk сверяет их по списку репозитория),
+    # и без этого возврат 2 декабря 2026 не сработал. Файлы — из папки root, куда их положили мы сами.
+    apk add --no-network --no-interactive --no-progress --allow-untrusted "$R"/*.apk >> "$DIR/log" 2>&1 || return 1
+    cp "$R/world" "$WORLD"
+    # пакеты, которые обновление поставило впервые, больше никому не нужны — убрать
+    apk fix --no-network --no-interactive --no-progress --depends > /dev/null 2>> "$DIR/log" || true
+    rm -f "$DIR/pending"
+    rm -rf "$DIR/rollback.used"; mv "$R" "$DIR/rollback.used"
+    put rollback_at 0
+    return 0
+}
+
+cmd_rollback() {
+    lock
+    put error ""
+    put state installing
+    put phase "возврат"
+    put done 0; put total 0
+    do_rollback || fail "вернуть не получилось (подробности — $DIR/log)"
+    kernel_info
+    scan
+    put result "возвращено как было"
+    put result_at "$(date +%s)"
+    put phase ""
+    put reboot_boot "$(cat /proc/sys/kernel/random/boot_id)"
+    put state reboot
+}
+
+# после перезагрузки снять «нужна перезагрузка» (после возврата кнопкой проверки Wi-Fi нет — снимает naomid при запуске)
+cmd_settle() {
+    [ "$(get state)" = reboot ] || exit 0
+    [ -f "$DIR/pending" ] && exit 0
+    [ "$(get reboot_boot)" != "$(cat /proc/sys/kernel/random/boot_id)" ] && put state idle
+    exit 0
+}
+
+wifi_connected() { nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:connected'; }
+
+cmd_postcheck() {
+    [ -f "$DIR/pending" ] || exit 0
+    [ "$(cat "$DIR/pending")" != "$(cat /proc/sys/kernel/random/boot_id)" ] || exit 0   # ещё не перезагружались
+    lock
+    log "проверка после обновления"
+    kernel_info
+    kern="ядро наше"
+    [ "$(get kernel_ours)" = 1 ] || kern="ПРАВКИ ЗАРЯДА В ЯДРЕ НЕТ"
+    # Wi-Fi выключен самим владельцем — судить не по чему: считаем, что всё в порядке
+    if [ "$(nmcli radio wifi 2>/dev/null)" = disabled ]; then
+        rm -f "$DIR/pending"
+        put result "после обновления: Wi-Fi выключен, не проверялся · $kern"; put result_at "$(date +%s)"; put state idle
+        exit 0
+    fi
+    i=0
+    while [ $i -lt 30 ]; do
+        if wifi_connected; then
+            rm -f "$DIR/pending"
+            put result "после обновления всё на месте: Wi-Fi есть · $kern"; put result_at "$(date +%s)"; put state idle
+            log "Wi-Fi есть"
+            exit 0
+        fi
+        sleep 10; i=$((i + 1))
+    done
+    # Wi-Fi не подключился за 5 минут. Если сети видны, но знакомой среди них нет — телефон просто не дома
+    seen=$(nmcli -t -f SSID device wifi list --rescan yes 2>/dev/null | grep . | sort -u)
+    if [ -n "$seen" ]; then
+        nmcli -t -f NAME,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p' | grep . > "$DIR/known"
+        home=0
+        [ -s "$DIR/known" ] && printf '%s\n' "$seen" | grep -qxFf "$DIR/known" && home=1
+        if [ $home = 0 ]; then
+            rm -f "$DIR/pending"
+            put result "после обновления: знакомой сети рядом нет, Wi-Fi видит другие · $kern"; put result_at "$(date +%s)"; put state idle
+            log "знакомой сети нет, Wi-Fi работает"
+            exit 0
+        fi
+    fi
+    log "Wi-Fi не поднялся за 5 минут — возврат"
+    put state installing; put phase "возврат"
+    if do_rollback; then
+        put result "после обновления не поднялся Wi-Fi — возвращено как было"; put result_at "$(date +%s)"; put state idle
+        log "возвращено, перезагрузка"
+        systemctl reboot
+    else
+        rm -f "$DIR/pending"
+        put result_at "$(date +%s)"
+        fail "после обновления не поднялся Wi-Fi, вернуть не получилось"
+    fi
+}
+
+case "${1:-}" in
+check) cmd_check "${2:-}" ;;
+install) cmd_install ;;
+rollback) cmd_rollback ;;
+postcheck) cmd_postcheck ;;
+settle) cmd_settle ;;
+missing) scan > /dev/null; missing ;;
+status)
+    cat "$STATE"
+    [ -s "$DIR/packages" ] && { echo "--- обновится:"; cut -f1-3 "$DIR/packages"; }
+    ;;
+*) sed -n '2,10p' "$0"; exit 1 ;;
+esac
