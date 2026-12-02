@@ -240,7 +240,7 @@ version is pinned, so a system update does not replace it.
 ## What is tested
 
 Steps 1–5 and 8 are written down from the real install. Steps 6–7 are the same actions I did, but I have not
-run the whole chain from zero on a second phone. If something does not match, please open an issue.
+run the whole chain from zero on a second phone.
 
 ## Going back to Android
 

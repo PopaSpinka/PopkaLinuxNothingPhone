@@ -112,6 +112,11 @@ Every donation goes into that subscription and nothing else.
 
 The project is free and has no commercial side. Take it, fork it, adapt it to your own phone.
 
+## Contributions
+
+I develop this project alone. Issues and pull requests are turned off, and I do not take suggestions or
+patches. If you want something different, fork it and make it yours. That is exactly what the license is for.
+
 ## License
 
 [MIT](LICENSE): do whatever you want, just keep the author's name. Fonts, kernel patches and a few

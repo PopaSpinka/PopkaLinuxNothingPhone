@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.1 — December 2, 2026
+
+No code changes. The project is developed by one person: issues and pull requests are turned off, and the
+README now says so. Forks are welcome.
+
 ## v0.1.0 "Start" — December 2, 2026
 
 The first public release. The phone arrived on December 1; this is what two days of work look like.
