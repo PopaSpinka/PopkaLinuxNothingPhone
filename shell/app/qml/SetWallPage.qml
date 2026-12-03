@@ -153,7 +153,8 @@ Item {
             color: accent ? Theme.amber : Qt.rgba(0, 0, 0, 0.62)
             border.width: accent ? 0 : 1
             border.color: Qt.rgba(1, 1, 1, 0.16)
-            opacity: !enabled ? 0.45 : pillTap.pressed ? 0.7 : 1
+            opacity: !enabled ? 0.45 : 1 - 0.3 * pillFlash.level   // отклик — после отпускания (TapFlash)
+            TapFlash { id: pillFlash }
             Text {
                 id: label
                 anchors.centerIn: parent
@@ -165,7 +166,7 @@ Item {
                 color: pill.accent ? "#000000" : Theme.text
             }
             // касание забирает себе: иначе оно доходит и до картинки под кнопкой и прячет кнопки
-            TapHandler { id: pillTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: pill.clicked() }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { pillFlash.go(); pill.clicked() } }
         }
 
         Pill { text: Lang.t("Отмена", "Cancel"); enabled: !naomiWallpaper.busy; onClicked: page.backRequested() }

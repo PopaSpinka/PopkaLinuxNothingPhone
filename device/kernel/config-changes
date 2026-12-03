@@ -4,3 +4,5 @@ CONFIG_MODULE_ALLOW_BTF_MISMATCH=y
 # Перезагрузка в загрузчик («Система» → «В режим FASTBOOT»): причина перезагрузки хранится в памяти PMIC (SDAM).
 CONFIG_NVMEM_SPMI_SDAM=y
 CONFIG_NVMEM_REBOOT_MODE=y
+# датчик основной задней камеры Sony IMX766: драйвера в ядре системы нет, его вводит 0006-imx766-sensor-driver.patch
+CONFIG_VIDEO_IMX766=m

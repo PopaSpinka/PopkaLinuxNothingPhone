@@ -165,7 +165,7 @@ Packages for building the shell:
 sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
   qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
   qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev
+  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils
 ```
 
 Access to the screen and touch without root, and services that keep running after SSH closes:
@@ -207,9 +207,9 @@ itself at every boot.
 The tools assume the phone login is the same as your user name on the computer. If it is not, set
 `NAOMI_PHONE=<login>@nothing.local` before each command.
 
-## 8. Kernel with battery charge control (optional)
+## 8. Kernel with battery charge control and cameras (optional)
 
-Everything works without it, but the Battery page cannot control charging. A ready kernel package is attached
+The shell works without it, but the Battery page cannot control charging and no camera starts. A ready kernel package is attached
 to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r103.apk`). Put it into `images/` and run:
 
 ```bash
@@ -227,6 +227,19 @@ only fits the system version it was built for. If your system is newer, build it
 
 The shell's own updater (Settings → System → Updates) updates everything except the kernel, and the kernel
 version is pinned, so a system update does not replace it.
+
+**libcamera with autofocus.** The cameras also need a patched libcamera build (autofocus, sensor data for this
+phone). Its four packages are attached to the release (`libcamera-…-r101.apk`, `libcamera-ipa`, `libcamera-dev`,
+`libcamera-tools`). Put them into `images/libcamera/`, install the kernel first and reboot, then:
+
+```bash
+NAOMI_SUDO=<password> tools/libcamera install
+tools/phone build
+tools/phone run
+```
+
+Check with `tools/libcamera status`. To build it yourself: `tools/libcamera build` (a few minutes). Details are in
+[CAMERA.md](CAMERA.md) (Russian). Not tested on a second phone.
 
 ## Pitfalls
 

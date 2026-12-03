@@ -29,18 +29,22 @@ update)
     ;;
 build)
     ls device/kernel/*.patch >/dev/null
-    vm "set -e
+    vm "set -e -o pipefail                                  # сбой сборки не прятать за tail
         cd $APORT
         git checkout -q -- . && git clean -qfd .            # чистый рецепт системы
         up=\$(sed -n 's/^pkgrel=//p' APKBUILD)
         [ \"\$up\" -lt 100 ] || { echo 'выпуск уже ≥ 100: рецепт не от системы?' >&2; exit 1; }
-        for p in '$PROJECT'/device/kernel/*.patch; do      # наши правки — в список исходников
+        # наши правки — в список исходников. Каждая встаёт сразу после конфига, поэтому идём с конца:
+        # в списке они окажутся по порядку номеров (правки одного файла зависят друг от друга)
+        for p in \$(ls -r '$PROJECT'/device/kernel/*.patch); do
             cp \"\$p\" . && sed -i \"s|^\\t\\\$_config\$|\\t\\\$_config\\n\\t\$(basename \"\$p\")|\" APKBUILD
         done
         cfg=config-postmarketos-qcom-sc7280.aarch64         # наши настройки — поверх конфига системы
         grep -v '^#' '$PROJECT'/device/kernel/config-changes | grep . | while read -r line; do
             key=\${line%%=*}
-            grep -q \"\$key\" \$cfg || { echo \"в конфиге системы нет \$key\" >&2; exit 1; }
+            # ключа нет в конфиге системы — годится, только если его вводит одна из наших правок (новый драйвер)
+            grep -q \"\$key\" \$cfg || grep -q \"^+config \${key#CONFIG_}\$\" '$PROJECT'/device/kernel/*.patch \\
+                || { echo \"в конфиге системы нет \$key\" >&2; exit 1; }
             sed -i \"/^# \$key is not set/d; /^\$key=/d\" \$cfg
             echo \"\$line\" >> \$cfg
         done

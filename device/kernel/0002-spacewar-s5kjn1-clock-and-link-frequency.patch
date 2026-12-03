@@ -1,0 +1,29 @@
+arm64: dts: nothing-spacewar: s5kjn1 — частота и скорость линии под драйвер
+
+Драйвер s5kjn1 в 7.2 принимает только MCLK 24 МГц и линию 700 МГц, а в описании телефона стоят 19,2 и 600.
+Частоту на устройствах с описанием железа ядро ставит только по assigned-clock-rates (clock-frequency лишь
+сверяется). Датчик не запускался (probe -22), и camss из-за этого не открывал ни одной камеры, включая фронтальную.
+docs/KERNEL.md, docs/CAMERA.md.
+
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts	2026-12-02 16:03:13.878014513 -0500
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts	2026-12-02 16:03:13.898014571 -0500
+@@ -921,7 +921,9 @@
+ 		vdda-supply = <&vreg_camu_vana_2p8>;
+ 
+ 		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+-		clock-frequency = <19200000>;
++		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
++		assigned-clock-rates = <24000000>;
++		clock-frequency = <24000000>;
+ 
+ 		reset-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
+ 		pinctrl-0 = <&mclk2_active>;
+@@ -934,7 +936,7 @@
+ 			camera_s5kjn1_ep: endpoint {
+ 				data-lanes = <1 2 3 4>;
+ 				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+-				link-frequencies = /bits/ 64 <600000000>;
++				link-frequencies = /bits/ 64 <700000000>;
+ 				remote-endpoint = <&csiphy2_ep>;
+ 			};
+ 		};

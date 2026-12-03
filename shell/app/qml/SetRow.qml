@@ -17,7 +17,8 @@ Item {
     signal opened()
     width: parent ? parent.width : 0
     height: 54
-    opacity: tap.pressed ? 0.55 : 1
+    opacity: 1 - 0.45 * flash.level   // гаснет, когда палец отпущен (TapFlash)
+    TapFlash { id: flash }
 
     Rectangle { visible: row.line; width: parent.width; height: 1; color: row.card ? "#26251f" : Theme.surfaceHigh }
     SetIcon {
@@ -74,5 +75,5 @@ Item {
         size: 22
         color: Theme.dim
     }
-    TapHandler { id: tap; onTapped: row.opened() }
+    TapHandler { onTapped: { flash.go(); row.opened() } }
 }

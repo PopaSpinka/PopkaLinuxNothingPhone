@@ -75,4 +75,42 @@ tools/release publish v0.2.0 images/<пакет ядра>.apk
 репозиторий открыт, в нём один коммит, автор — служебный адрес GitHub; `CLAUDE.md` и журнала нет; поиск адресов,
 серийных номеров и имени сети по скачанной копии пуст; страница с коллажем показывается.
 
-**Не проверено:** второй выпуск поверх первого (замена содержимого новым снимком).
+**Второй выпуск — `v0.1.1`, 2 декабря 2026:** новый снимок лёг вторым коммитом поверх первого, проверки те же — чисто.
+
+## Чужие предложения выключены
+
+Решение владельца 2 декабря 2026: проект он ведёт один. В открытом репозитории выключены Issues, Pull requests,
+Wiki и Projects (Discussions не включались); форки разрешены. Не включать обратно без его слов. В текстах выпуска
+не предлагать «откройте issue» или «пришлите правку». Вернуть: `gh api -X PATCH repos/PopaSpinka/PopkaLinuxNothingPhone
+-F has_issues=true -F has_pull_requests=true`.
+
+## Настройки открытого репозитория
+
+Заданы 2 декабря 2026 командами `gh`; в файлах выпуска их нет, поэтому записаны здесь.
+
+| Что | Как стоит | Команда |
+|---|---|---|
+| Описание, ссылка на YouTube | английское описание с русской фразой в конце | `gh repo edit PopaSpinka/PopkaLinuxNothingPhone --description … --homepage …` |
+| Метки | `linux-phone`, `nothing-phone-1`, `postmarketos`, `mobile-linux`, `qt6`, `wayland`, `spacewar`, `vibe-coding`, `claude` | `gh repo edit … --add-topic …` |
+| Issues, Pull requests, Wiki, Projects | выключены | см. «Чужие предложения выключены» |
+| Донаты: кнопка Sponsor и блок «Sponsor this project» справа | включены | ниже |
+
+**Донаты.** Сами ссылки (GitHub Sponsors, Buy Me a Coffee, Boosty) лежат не в этом проекте, а в общем файле
+`FUNDING.yml` репозитория `PopaSpinka/.github` — он действует на все открытые репозитории владельца. Но в каждом
+новом репозитории показ надо включить отдельно, иначе блока справа нет (так и было сразу после публикации):
+
+```bash
+gh api graphql -f query='mutation { updateRepository(input:{repositoryId:"<id>", hasSponsorshipsEnabled:true}){ repository{ hasSponsorshipsEnabled } } }'
+```
+
+`<id>` — `gh api graphql -f query='{ repository(owner:"PopaSpinka",name:"PopkaLinuxNothingPhone"){ id } }'`.
+То же руками: Settings репозитория → Features → Sponsorships. Сменить или добавить ссылку — править `FUNDING.yml`
+в `PopaSpinka/.github`; те же ссылки продублированы текстом в `README.md` и `README.ru.md`, раздел «Поддержать».
+
+Проверено 2 декабря 2026: на странице проекта есть блок «Sponsor this project» со всеми тремя ссылками.
+
+## Номера версий
+
+`v0.1.1` — мелкие исправления; `v0.2.0` — новая заметная функция; `v1.0.0` — телефон на каждый день. Выпуск — на
+законченную функцию, не на день работы. К каждому выпуску прикладывать пакет ядра: главная страница ссылается на
+«последний выпуск».

@@ -22,16 +22,17 @@ Item {
     property string app: ""                 // открытая программа; "" — главный экран
     property string settingsSection: ""     // раздел «Настроек» ("wifi", "bluetooth"), пока их страница ещё создаётся
     // Программа над главным — Naomi.Ui Axis (переходы Попка Студио для 7″, docs/SHELL.md «Переходы»):
-    // 0 — главный, 1 — программа. Открыть — без направления (fade through, как экран поверх циферблата с
-    // переходом Fade: 0,30 с, программа растёт с 0,92); «назад» — вбок, как назад из галереи (0,26 с по оставшемуся,
+    // 0 — главный, 1 — программа. Открыть — вбок, так же, как раздел внутри «Настроек» (0,30 с: главный уезжает
+    // влево и гаснет, программа приезжает справа; просьба владельца 2 декабря 2026, прежде было fade through с ростом
+    // с 0,92); «назад» — вбок, как назад из галереи (0,26 с по оставшемуся,
     // обратно — 0,16 с; сдвиг 28 dp ≈ 30 px платы); «домой» снизу вверх — по вертикали, как уход на циферблат
     // (0,38 с, 37 dp). Вид выбирается в начале перехода (useAxis)
     Axis { id: appAx; dir: -1; shift: 28; onSettled: (at) => root.appSettled(at) }
     property bool appAxisY: false
     // Переход жеста «домой» (по вертикали) — «Дыхание» с подъёмом (решение владельца 2 декабря 2026; «Карточка» и
     // прежний сдвиг убраны, выбора в «Темах» больше нет): программа тает за первую половину хода, уменьшаясь на 3 %
-    // и поднимаясь на 24 точки — в ту же сторону, куда идёт палец; главный экран проявляется на месте, подходя
-    // со 103 %. Палец ведёт appAx.progress (1 — программа, 0 — главный). «Назад» вбок и открытие — через Axis.
+    // и поднимаясь на 24 точки — в ту же сторону, куда идёт палец; главный экран проявляется
+    // на месте. Палец ведёт appAx.progress (1 — программа, 0 — главный). «Назад» вбок и открытие — через Axis.
     readonly property bool homeFx: appAxisY
     readonly property real homeC: 1 - appAx.progress                       // ход закрытия
     function part(v, from, len) { return Math.max(0, Math.min(1, (v - from) / len)) }
@@ -54,13 +55,19 @@ Item {
     readonly property real appDx: homeFx ? 0 : appAx.newDelta
     readonly property real appDy: homeFx ? -24 * homeOut : 0
     readonly property real homeOpacity: !homeFx ? appAx.oldAlpha : blurSet[3] > 0 ? Math.min(1, homeIn * 1.4) : homeIn
-    readonly property real homeScale: homeFx ? 1.03 - 0.03 * homeIn : 1
+    // При уходе с программы (и «назад», и «домой») главный экран не едет и не растёт — только проявляется: кнопка
+    // «Настройки» стоит на месте, как часы и батарея в строке состояния (просьба владельца 2 декабря 2026; прежде
+    // «назад» вёл его сбоку, «домой» — с 103 %). Сдвигается он только при открытии программы (appAx.forward)
+    readonly property real homeDx: !homeFx && appAx.forward ? appAx.oldDelta : 0
     property bool hudOn: false              // HUD разработчика — включается в «Настройки» → «Система»
     property date now: new Date()
 
     readonly property var external: []      // программы — отдельные процессы (их имена; сейчас таких нет)
     // страница открытой программы-страницы («Настройки», экран проекта) — ей жест «назад» (backKind …)
-    readonly property var appPage: app === "settings" ? settingsLoader.item : appLoader.item
+    readonly property var appPage: app === "settings" ? settingsLoader.item : app === "gallery" ? galleryLoader.item
+                                 : app === "camera" ? cameraLoader.item : appLoader.item
+    property bool cameraUsed: false         // «Камеру» открывали: страница живёт дальше, сама камера — только пока открыта
+    property bool galleryUsed: false        // «Галерею» открывали: её страница создана и живёт дальше, как «Настройки»
 
     // Проект студии NaomiPhone (naomiProject, docs/SHELL.md «Проект студии»): первый экран — главный (у проектов,
     // сделанных, пока была блокировка, первый был ею — тогда главный — их main); нет проекта — свои экраны. Шторка
@@ -234,6 +241,12 @@ Item {
             else if (settingsLoader.item && app !== "settings")
                 settingsLoader.item.openSection("", false)
         }
+        if (name === "gallery") {           // с главного экрана — всегда с сетки, а не с открытого снимка
+            galleryUsed = true
+            if (galleryLoader.item && app !== "gallery") galleryLoader.item.reset()
+        }
+        if (name === "camera")
+            cameraUsed = true
         if (external.includes(name) && running[name] === undefined) {
             const pid = naomiApps.launch(name)
             if (pid < 0)
@@ -249,6 +262,10 @@ Item {
     function appReady(name) {
         if (name === "settings")
             return settingsLoader.status === Loader.Ready
+        if (name === "gallery")
+            return galleryLoader.status === Loader.Ready
+        if (name === "camera")
+            return cameraLoader.status === Loader.Ready
         return drawn(name) || appLoader.status === Loader.Ready
     }
     function drawn(name) {          // у программы-процесса есть окно с картинкой
@@ -268,7 +285,7 @@ Item {
         appAx.shift = vertical ? 37 : 28
     }
     function startOpen() {
-        useAxis(false, true)
+        useAxis(false, false)
         appAx.goTo(1, 300, false)
     }
     // закрыть: «назад» — вбок, «домой» (byHome) — по вертикали
@@ -381,14 +398,13 @@ Item {
         backdrop: aod.wallIn                     // (вторая ступень AOD: без панели «Background»)
         visible: root.homeOpacity > 0
         opacity: root.homeOpacity
-        scale: root.homeScale
         layer.enabled: root.blurRun && root.blurSet[2] > 0
         layer.effect: MultiEffect {   // размытие — в пикселях панели: dp × плотность, не больше blurMax
             blurEnabled: true
             blurMax: 64
             blur: Math.min(1, root.homeBlur * naomiDensity / 64)
         }
-        transform: Translate { x: root.homeFx ? 0 : appAx.oldDelta }
+        transform: Translate { x: root.homeDx }
         onOpen: (name) => root.openApp(name)
         onOpenScreen: (id) => root.openScreen(id)
     }
@@ -425,11 +441,34 @@ Item {
                 root.openWhenReady("settings")
             }
         }
+        // «Галерея» (GalleryPage) — создаётся при первом открытии и дальше прячется, как «Настройки»
+        Loader {
+            id: galleryLoader
+            anchors.fill: parent
+            asynchronous: true
+            active: root.galleryUsed
+            visible: root.app === "gallery"
+            sourceComponent: GalleryPage { open: root.app === "gallery" }
+            onLoaded: root.openWhenReady("gallery")
+        }
+        // «Камера» (CameraPage, docs/CAMERA.md) — так же; датчик включён, только пока она на экране и экран горит
+        Loader {
+            id: cameraLoader
+            anchors.fill: parent
+            asynchronous: true
+            active: root.cameraUsed
+            visible: root.app === "camera"
+            sourceComponent: CameraPage {
+                open: root.app === "camera" && naomiPower.displayOn
+                onOpenGallery: root.openApp("gallery")
+            }
+            onLoaded: root.openWhenReady("camera")
+        }
         // страница экрана проекта или заставка программы-процесса — только пока у той нет картинки (запускается)
         Loader {
             id: appLoader
             anchors.fill: parent
-            active: root.app !== "" && root.app !== "settings" && !root.drawn(root.app)
+            active: root.app !== "" && root.app !== "settings" && root.app !== "gallery" && root.app !== "camera" && !root.drawn(root.app)
             asynchronous: true
             sourceComponent: root.app.startsWith("screen:") ? projectPage : appSplash
             onLoaded: root.openWhenReady(root.app)

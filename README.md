@@ -36,7 +36,9 @@ all on Linux, all connected, all driven by my own agent.**
 | Always-On Display, double tap to wake | Calls |
 | Settings with live data: network, display, sound, themes, battery, system | Vibration, fingerprint |
 | Wi-Fi and Bluetooth (status, lists) | Networking over the USB cable |
-| Wallpaper you move and zoom with your fingers | Camera (not tested) |
+| Wallpaper you move and zoom with your fingers | GPS, NFC (not tested) |
+| Gallery: photo grid you pinch from 3 to 6 per row, full-screen viewer | Video playback |
+| Camera: photos with all three cameras (main, ultrawide, front), autofocus on the rear ones | Video, tap to focus, color calibration; focus and exposure of the main camera are unstable |
 | Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
 | System updates from the shell, with rollback | |
 | **Desktop-computer mode for the battery**: the phone lives on the cable and holds 45–55 % so the battery does not wear out. Done with my own patched kernel | |

@@ -1,0 +1,85 @@
+#!/bin/bash
+# libcamera телефона с нашими правками: автофокус и свойства датчиков (docs/CAMERA.md, «Своя libcamera»).
+# Рецепт — device/libcamera/*.patch поверх рецепта системы (pmaports, temp/libcamera).
+#   tools/libcamera status   — какая libcamera на телефоне, закреплена ли, видит ли привод объектива
+#   tools/libcamera build    — собрать пакеты: исходники системы + наши правки; пакеты — в images/libcamera/
+#   tools/libcamera install  — поставить собранные пакеты на телефон и закрепить версию (нужен NAOMI_SUDO=пароль)
+#   tools/libcamera restore  — вернуть libcamera системы (нужен NAOMI_SUDO=пароль)
+# Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
+# (99990.8.0-r1 → 99990.8.0-r101): по ней видно, что пакет наш, и обновление системы его не заменит.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PKG=libcamera
+PARTS="libcamera libcamera-ipa libcamera-dev libcamera-tools"    # что стоит на телефоне
+PINNED="libcamera libcamera-dev libcamera-tools"                 # что записано в /etc/apk/world
+PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+PROJECT="$PWD"
+vm() { limactl shell nura -- bash -lc "$1"; }
+APORT='$HOME/.local/var/pmbootstrap/cache_git/pmaports/temp/'"$PKG"
+
+case "${1:-}" in
+status)
+    "${SSH[@]}" "echo \"пакет: \$(apk info -e -v $PKG 2>/dev/null || echo 'не найден')\"
+        echo \"закреплено: \$(grep -o -E '(^| )$PKG=[^ ]*' /etc/apk/world | tr -d ' ' || echo нет)\"
+        apk info -e -v $PKG 2>/dev/null | grep -q -E -- '-r1[0-9][0-9]\$' \
+            && echo 'наши правки: есть' || echo 'наши правки: НЕТ — автофокуса нет'
+        lens=\$(cat /sys/class/video4linux/v4l-subdev*/name 2>/dev/null | grep -i -E 'dw9|ak73' | tr '\n' ' ')
+        echo \"приводы объектива в ядре: \${lens:-нет}\""
+    ;;
+build)
+    ls device/libcamera/*.patch >/dev/null
+    vm "set -e -o pipefail
+        cd $APORT
+        git checkout -q -- . && git clean -qfd .            # чистый рецепт системы
+        up=\$(sed -n 's/^pkgrel=//p' APKBUILD)
+        [ \"\$up\" -lt 100 ] || { echo 'выпуск уже ≥ 100: рецепт не от системы?' >&2; exit 1; }
+        grep -q '^	qcam.desktop\$' APKBUILD || { echo 'рецепт системы изменился: нет строки qcam.desktop в source' >&2; exit 1; }
+        for p in '$PROJECT'/device/libcamera/*.patch; do   # наши правки — в список исходников, после правок системы
+            cp \"\$p\" . && sed -i \"s|^\\tqcam.desktop\$|\\t\$(basename \"\$p\")\\n\\tqcam.desktop|\" APKBUILD
+        done
+        sed -i \"s/^pkgrel=.*/pkgrel=\$((up + 100))/\" APKBUILD
+        echo \"собираю \$(sed -n 's/^_pkgver=//p' APKBUILD | sed 's/^/9999/')-r\$((up + 100))\"
+        pmbootstrap -y checksum $PKG >/dev/null 2>&1
+        pmbootstrap -y build --force --arch aarch64 $PKG 2>&1 | tail -6"
+    ver=$(vm "cd $APORT && echo 9999\$(sed -n 's/^_pkgver=//p' APKBUILD)-r\$(sed -n 's/^pkgrel=//p' APKBUILD)")
+    rm -rf images/libcamera && mkdir -p images/libcamera
+    for part in $PARTS; do
+        vm "cat \$HOME/.local/var/pmbootstrap/packages/edge/aarch64/$part-$ver.apk" > "images/libcamera/$part-$ver.apk"
+    done
+    ls -l images/libcamera/ | tail -n +2
+    echo "готово: images/libcamera/, версия $ver"
+    ;;
+install)
+    first=$(ls -t images/libcamera/$PKG-9999*-r1[0-9][0-9].apk | head -1)
+    ver=$(basename "$first" .apk); ver=${ver#$PKG-}
+    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
+    "${SSH[@]}" 'rm -rf /tmp/naomi-libcamera && mkdir -p /tmp/naomi-libcamera'
+    files=()
+    for part in $PARTS; do files+=("images/libcamera/$part-$ver.apk"); done
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "${files[@]}" "$PHONE:/tmp/naomi-libcamera/"
+    # ставим файлами и закрепляем версию: «apk upgrade» дальше обновляет всё, кроме libcamera
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+        set -e
+        apk add --allow-untrusted /tmp/naomi-libcamera/*.apk 2>&1 | tail -8
+        # apk после установки файлом сам пишет в world строки вида «libcamera><Q1…» — убираем все строки libcamera
+        sed -i \"/^libcamera\\(-[a-z0-9]*\\)\\{0,1\\}\\([=<>].*\\)\\{0,1\\}\$/d\" /etc/apk/world
+        for p in $PINNED; do echo \"\$p=$ver\" >> /etc/apk/world; done
+        rm -rf /tmp/naomi-libcamera
+        echo \"закреплено: \$(grep -E \"^libcamera\" /etc/apk/world | tr \"\\n\" \" \")\"'"
+    echo "поставлено $ver. Оболочку перезапустить: tools/phone run; потом — tools/libcamera status"
+    ;;
+restore)
+    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+        set -e
+        sed -i \"/^libcamera=/d; s/^\\(libcamera-[a-z]*\\)=.*/\\1/\" /etc/apk/world
+        apk add --no-cache libcamera-dev libcamera-tools 2>&1 | tail -3
+        apk upgrade --available libcamera libcamera-ipa libcamera-dev libcamera-tools 2>&1 | tail -5
+        apk info -e -v libcamera'"
+    ;;
+*)
+    sed -n '2,7p' "$0"
+    ;;
+esac

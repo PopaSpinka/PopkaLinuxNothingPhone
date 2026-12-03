@@ -73,7 +73,7 @@ tools/phone build && NAOMI_SUDO=пароль tools/phone install
 sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
   qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
   qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev
+  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils
 ```
 
 Доступ к экрану и вводу без root — пользователь в группах `video` и `input`:
@@ -134,6 +134,7 @@ sudo loginctl enable-linger <логин>
   интерфейс `zwp_linux_dmabuf_v1` программам предлагается.
 
 - «Настройки» → «о телефоне» и «нагрузка» показывают данные этого телефона (`system_stats.cpp`, см. журнал).
+- «Галерея» (2 декабря 2026) — новая программа оболочки, в LinuxPhone её не было: `docs/GALLERY.md`.
 
 **Не проверено:** клавиатура; картинка сторонней программы на экране. Оболочка телефона показывает только
 окна программ, которые запустила сама (`external` в `ShellView.qml`, сейчас список пуст), чужое окно она
@@ -197,6 +198,11 @@ PulseAudio в Nura запускал сеанс GNOME; без Phosh запуск�
 
 Все прокручиваемые страницы используют `Scroll` из `Naomi.Ui` (`shell/ui/Naomi/Ui/Scroll.qml`): инерция и отскок
 по правилам iOS. На новых экранах — `Scroll { … }` вместо `Flickable { … }`. Подробности — в журнале.
+
+Касание, начатое в нижних 30 точках экрана (зона жеста «домой»), страницу не прокручивает — `Scroll.homeEdge`
+(2 декабря 2026). Кто задаёт у `Scroll` свой `interactive`, должен учесть `!homeEdge` — как сетка «Галереи».
+Под названием страницы прокручиваемое можно размыть — `EdgeBlur` из `Naomi.Ui` (сделан для «Галереи»,
+`docs/GALLERY.md`).
 
 ## Заглушки
 

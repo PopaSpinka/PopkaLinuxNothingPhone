@@ -22,7 +22,7 @@ Item {
         SetHead {
             id: head
             x: Theme.pageMargin
-            y: 24
+            y: Theme.headTop
             width: page.width - 2 * Theme.pageMargin
             title: page.title
             note: page.note

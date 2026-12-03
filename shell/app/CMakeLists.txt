@@ -6,6 +6,8 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     power.cpp power.h
     project_file.cpp project_file.h
     wallpaper_store.cpp wallpaper_store.h
+    gallery_store.cpp gallery_store.h
+    camera_device.cpp camera_device.h
     system_stats.cpp system_stats.h
     phone_client.cpp phone_client.h
     dbus_plain.cpp dbus_plain.h
@@ -15,6 +17,10 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     code_pin.cpp code_pin.h
     app_launcher.cpp app_launcher.h
     shell_compositor.cpp shell_compositor.h)
+# камера (camera_device.cpp, docs/CAMERA.md): пакет libcamera-dev
+pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
+target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBCAMERA)
+set_source_files_properties(camera_device.cpp PROPERTIES COMPILE_OPTIONS -std=gnu++20)   # заголовки libcamera — C++20
 target_include_directories(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/display)   # naomi_display.h — только заголовок
 target_link_libraries(naomi-shell PRIVATE naomi-input Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Quick Qt6::QuickPrivate Qt6::DBus
                       Qt6::Network Qt6::WaylandCompositor Qt6::WaylandCompositorPrivate)

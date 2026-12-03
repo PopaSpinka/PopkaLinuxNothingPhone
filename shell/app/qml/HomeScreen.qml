@@ -1,6 +1,7 @@
 // Главный экран — только список программ внизу, по образцу пользователя (приложение Tesla, 11 ноября 2026):
 // значок, название, подпись, «›». Больше на нём ничего нет — ни строки состояния (ShellView), ни заголовка:
-// решение пользователя. Касание строки — подсветка и программа.
+// решение пользователя. Касание строки открывает программу; когда палец отпущен, строка тускнеет, как строка
+// «Настроек», вместе с началом перехода (TapFlash; просьба владельца 2 декабря 2026), при нажатии — ничего.
 // Проект студии NaomiPhone загружен (screen — его главный экран, ShellView) — вместо списка его слои (Naomi.Screens):
 // строка программы проекта открывает программу телефона с тем же именем (apps[row].id: chat, notes, settings),
 // слой со ссылкой — экран проекта (openScreen → ShellView: ProjectPage).
@@ -23,6 +24,8 @@ Item {
     property real backdrop: 1            // панель «Background» (вторая ступень AOD — без неё)
 
     readonly property var apps: [
+        { app: "camera",   title: Lang.t("Камера", "Camera"),      sub: "",            icon: "photo_camera" },
+        { app: "gallery",  title: Lang.t("Галерея", "Gallery"),    sub: "",            icon: "photo_library" },
         { app: "settings", title: Lang.t("Настройки", "Settings"), sub: "",            icon: "settings" }
     ]
 
@@ -59,14 +62,8 @@ Item {
                 required property var modelData
                 width: list.width
                 height: 68
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10; anchors.rightMargin: 10
-                    radius: 18
-                    color: Theme.surface
-                    opacity: tap.pressed ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
-                }
+                opacity: 1 - 0.45 * flash.level   // как строка «Настроек» (SetRow): значок и надписи тускнеют
+                TapFlash { id: flash }
                 Text {
                     x: 33 - width / 2
                     anchors.verticalCenter: parent.verticalCenter
@@ -99,7 +96,7 @@ Item {
                     font.family: "Material Symbols Rounded"; font.pixelSize: 24
                     color: Theme.dim
                 }
-                TapHandler { id: tap; onTapped: root.open(row.modelData.app) }
+                TapHandler { onTapped: { flash.go(); root.open(row.modelData.app) } }
             }
         }
     }

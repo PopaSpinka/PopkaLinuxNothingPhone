@@ -11,7 +11,8 @@ Rectangle {
     implicitWidth: caption.implicitWidth + 40
     radius: 16
     color: accent ? Theme.amber : "#2e2d27"
-    opacity: !enabled ? 0.4 : tap.pressed ? 0.7 : 1
+    opacity: !enabled ? 0.4 : 1 - 0.3 * flash.level   // отклик — после отпускания (TapFlash)
+    TapFlash { id: flash }
     Text {
         id: caption
         anchors.centerIn: parent
@@ -22,5 +23,5 @@ Rectangle {
         font.weight: Font.Medium
         color: root.accent ? "#000000" : Theme.text
     }
-    TapHandler { id: tap; onTapped: root.clicked() }
+    TapHandler { onTapped: { flash.go(); root.clicked() } }
 }

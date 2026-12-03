@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: CC0-1.0
+# Калибровка основной задней камеры (Sony IMX766) для программной обработки libcamera. docs/CAMERA.md.
+# На телефоне: ~/.local/share/naomi/camera/softisp/imx766.yaml (кладёт tools/phone build).
+#
+# Уровень чёрного 64 из 1023 (в 16 битах libcamera — 4096): без него чёрный угадывается по картинке и в тёмных
+# сценах выходят цветные пятна. Матрицы цвета (Ccm) нет: датчик по цветной таблице не снимали.
+# «- Af:» — автофокус по резкости: нужны своя libcamera (tools/libcamera) и привод объектива в ядре
+# (device/kernel/0008).
+# Основа — файл из открытого проекта woodyst/spacewar-pmos (CC0).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Adjust:
+  - Agc:
+  - Af:
+...

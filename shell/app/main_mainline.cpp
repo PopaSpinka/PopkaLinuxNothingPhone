@@ -3,10 +3,12 @@
 // Экран — штатный eglfs_kms из Qt (KMS + Mesa), не свой eglfs_naomi. Что и когда возвращается — docs/PORT.md.
 // main.cpp оставлен как образец полной сборки: под mainline он не собирается.
 #include "app_launcher.h"
+#include "camera_device.h"
 #include "code_pin.h"
 #include "dev_screenshot.h"
 #include "dev_trace.h"
 #include "display_stats.h"
+#include "gallery_store.h"
 #include "keyboard_context.h"
 #include "mainline_stubs.h"
 #include "phone_client.h"
@@ -40,6 +42,9 @@ Q_IMPORT_PLUGIN(KeyboardContextPlugin)
 int main(int argc, char **argv)
 {
     qputenv("QT_IM_MODULE", "naomi");   // своя клавиатура (keyboard_context); программам не передаётся
+    // калибровки камер (device/camera/, docs/CAMERA.md): наша папка — первой, дальше обычные места libcamera
+    if (!qEnvironmentVariableIsSet("LIBCAMERA_IPA_CONFIG_PATH"))
+        qputenv("LIBCAMERA_IPA_CONFIG_PATH", qgetenv("HOME") + "/.local/share/naomi/camera:/etc/libcamera/ipa:/usr/share/libcamera/ipa");
     QGuiApplication app(argc, argv);
     app.setApplicationName("naomi-shell");
     pinCodeStart();
@@ -56,6 +61,9 @@ int main(int argc, char **argv)
     AndroidStub android;
     ProjectFile project;
     WallpaperStore wallpaper;
+    GalleryStore gallery;
+    CameraDevice camera;
+    qmlRegisterType<CameraView>("Naomi.Shell", 1, 0, "CameraView");
     StreamStub stream;
     qmlRegisterType<ShellCompositor>("Naomi.Shell", 1, 0, "ShellCompositor");
     std::unique_ptr<DevTrace> trace(qEnvironmentVariableIsSet("NAOMI_TRACE") ? new DevTrace : nullptr);
@@ -94,6 +102,9 @@ int main(int argc, char **argv)
     ctx->setContextProperty("naomiAndroid", &android);
     ctx->setContextProperty("naomiProject", &project);
     ctx->setContextProperty("naomiWallpaper", &wallpaper);
+    ctx->setContextProperty("naomiGallery", &gallery);
+    ctx->setContextProperty("naomiCamera", &camera);
+    engine.addImageProvider(QStringLiteral("gallery"), GalleryStore::thumbProvider());   // плитки галереи
     ctx->setContextProperty("naomiKeyboard", KeyboardContext::instance());
     ctx->setContextProperty("naomiSpell", &spell);
     ctx->setContextProperty("naomiStream", &stream);

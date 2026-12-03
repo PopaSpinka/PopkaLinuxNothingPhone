@@ -19,7 +19,8 @@ Item {
         id: left
         width: parent.width - 70
         height: parent.height
-        opacity: tap.pressed ? 0.55 : 1
+        opacity: 1 - 0.45 * flash.level   // отклик — после отпускания (TapFlash)
+        TapFlash { id: flash }
         Column {
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width
@@ -42,7 +43,7 @@ Item {
                 color: row.on ? Theme.amber : Theme.muted
             }
         }
-        TapHandler { id: tap; onTapped: row.nav ? row.opened() : row.toggled() }
+        TapHandler { onTapped: { flash.go(); row.nav ? row.opened() : row.toggled() } }
     }
     SetSwitch {
         anchors.right: parent.right

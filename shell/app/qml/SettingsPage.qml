@@ -152,11 +152,20 @@ Item {
         opacity: secAx.oldAlpha
         visible: secAx.oldAlpha > 0
         contentHeight: Math.max(height, mainLoader.y + mainLoader.height + 28)
+        // название — на той же высоте, что у разделов и галереи (Theme.headTop; просьба владельца 2 декабря 2026)
+        SetHead {
+            id: mainHead
+            x: Theme.pageMargin
+            y: Theme.headTop
+            width: root.width - 2 * Theme.pageMargin
+            title: root.rings ? Lang.t("Настройки", "Settings") : root.sys.model || Lang.t("Настройки", "Settings")
+            note: root.rings ? "" : root.sys.os
+        }
         Loader {   // тема главного экрана; смена темы собирает его заново — один раз, в «Темах», не на глазах
             id: mainLoader
             x: Theme.pageMargin
             width: root.width - 2 * Theme.pageMargin
-            y: Math.max(6, mainScroll.height - height - 28)   // список прижат к низу — под палец
+            y: Math.max(mainHead.y + mainHead.height + 12, mainScroll.height - height - 28)   // список прижат к низу — под палец
             sourceComponent: root.rings ? ringsMain : showcaseMain
         }
     }
@@ -165,21 +174,6 @@ Item {
         id: showcaseMain
         Column {
             width: parent ? parent.width : 0
-            Text {
-                text: root.sys.model || Lang.t("Настройки", "Settings")
-                font.family: Theme.soft
-                font.variableAxes: Theme.softAxes
-                font.pixelSize: 26
-                font.weight: Font.Medium
-                color: Theme.text
-            }
-            Text {
-                text: root.sys.os ? root.sys.os : " "
-                font.family: Theme.soft
-                font.variableAxes: Theme.softAxes
-                font.pixelSize: 14
-                color: Theme.muted
-            }
             SetHeroPhone {
                 x: -Theme.pageMargin
                 width: root.width
@@ -214,14 +208,6 @@ Item {
         Column {
             id: rm
             width: parent ? parent.width : 0
-            Text {
-                text: Lang.t("Настройки", "Settings")
-                font.family: Theme.soft
-                font.variableAxes: Theme.softAxes
-                font.pixelSize: 30
-                font.weight: Font.Medium
-                color: Theme.text
-            }
             SetHeroRings {
                 width: parent.width
                 battery: root.sys.battery.present ? root.sys.battery.percent / 100 : 0

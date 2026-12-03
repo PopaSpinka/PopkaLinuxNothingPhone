@@ -49,4 +49,6 @@ add_custom_target(naomi-ui-qml ALL
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_BINARY_DIR}/qml
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/ui ${CMAKE_BINARY_DIR}/qml
     COMMAND $<TARGET_FILE:Qt6::qsb> --glsl "100 es,120,150" -o ${CMAKE_BINARY_DIR}/qml/Naomi/Ui/shaders/morph.frag.qsb
-            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/morph.frag)
+            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/morph.frag
+    COMMAND $<TARGET_FILE:Qt6::qsb> --glsl "100 es,120,150" -o ${CMAKE_BINARY_DIR}/qml/Naomi/Ui/shaders/edgeblur.frag.qsb
+            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/edgeblur.frag)

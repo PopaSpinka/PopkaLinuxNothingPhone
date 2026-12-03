@@ -65,6 +65,9 @@ tools/bootimg-swap-kernel.py images/boot-phone-20261202.img kernel-dtb images/bo
 fastboot boot images/boot-try.img
 ```
 
+Правка меняет описание железа (как правка камеры) — новый `dtb` дать ещё и четвёртым доводом:
+`tools/bootimg-swap-kernel.py старый.img kernel-dtb новый.img sm7325-nothing-spacewar.dtb`.
+
 ## Правила заряда (что говорит наука)
 
 Батарея стареет от высокого заряда, тепла и времени. Источник цифр — Battery University BU-808, если не сказано иное.

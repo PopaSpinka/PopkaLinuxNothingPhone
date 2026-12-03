@@ -28,6 +28,9 @@ build)
     "${SSH[@]}" 'mkdir -p ~/.local/share/naomi/wallpapers'
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" assets/wallpapers/ "$PHONE:.local/share/naomi/wallpapers/"
     scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-tap device/naomi-bench "$PHONE:naomi/"
+    # калибровки камер для libcamera (docs/CAMERA.md); оболочка читает их отсюда, root не нужен
+    "${SSH[@]}" 'mkdir -p ~/.local/share/naomi/camera'
+    rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/camera/ "$PHONE:.local/share/naomi/camera/"
     # запасной шрифт для Google Sans Flex (кириллица — из Google Sans)
     "${SSH[@]}" 'mkdir -p ~/.config/fontconfig/conf.d'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 device/fonts-naomi.conf "$PHONE:.config/fontconfig/conf.d/60-naomi.conf"

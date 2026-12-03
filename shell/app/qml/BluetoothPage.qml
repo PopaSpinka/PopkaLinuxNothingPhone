@@ -128,7 +128,7 @@ Item {
     SetHead {
         id: head
         x: Theme.pageMargin
-        y: Theme.statusBarHeight + 24
+        y: Theme.statusBarHeight + Theme.headTop
         width: root.width - 2 * Theme.pageMargin
         back: Lang.t("сеть", "network")
         title: "Bluetooth"

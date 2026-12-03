@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: CC0-1.0
+# Калибровка фронтальной камеры (Sony IMX471) для программной обработки libcamera. docs/CAMERA.md.
+# На телефоне: ~/.local/share/naomi/camera/softisp/imx471.yaml (кладёт tools/phone build); оболочка показывает
+# libcamera эту папку переменной LIBCAMERA_IPA_CONFIG_PATH (shell/app/main_mainline.cpp).
+#
+# Без этого файла libcamera берёт uncalibrated.yaml и уровень чёрного угадывает по самой картинке — в тёмных
+# сценах получается сиреневый оттенок. У датчика чёрный = 64 из 1023 (в сыром кадре минимум 72, замер
+# 2 декабря 2026); libcamera считает в 16 битах, отсюда 64 × 64 = 4096.
+# Матрицы цвета (Ccm) нет: датчик по цветной таблице ещё не снимали.
+# Основа — файл из открытого проекта woodyst/spacewar-pmos (CC0).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Adjust:
+  - Agc:
+...

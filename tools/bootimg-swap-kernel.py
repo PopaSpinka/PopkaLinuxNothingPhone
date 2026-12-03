@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Собрать boot.img с другим ядром: всё остальное (initramfs, dtb, строка запуска) — из готового образа.
-   tools/bootimg-swap-kernel.py <старый boot.img> <ядро: vmlinuz с приклеенным dtb> <новый boot.img>
+   tools/bootimg-swap-kernel.py <старый boot.img> <ядро: vmlinuz с приклеенным dtb> <новый boot.img> [dtb]
+   Четвёртый довод — описание железа (dtb) в отдельную часть образа: нужен, когда правка ядра меняет само описание.
    Формат — Android boot image, заголовок версии 2 (docs/BATTERY.md, «Ядро на пробу»)."""
 import hashlib, struct, sys
 
@@ -18,10 +19,13 @@ second = img[off:off + ssz]; off += pad(ssz)
 recdtbo = img[off:off + rec_sz]; off += pad(rec_sz)
 dtb = img[off:off + dtb_sz]
 new_kernel = open(kernel_path, "rb").read()
+if len(sys.argv) > 4:
+    dtb = open(sys.argv[4], "rb").read()
 print(f"ядро {ksz} -> {len(new_kernel)} байт; initramfs {rsz}; dtb {dtb_sz}; страница {page}")
 
 hdr = bytearray(img[:page])
 struct.pack_into("<I", hdr, 8, len(new_kernel))
+struct.pack_into("<I", hdr, 1648, len(dtb))
 sha = hashlib.sha1()
 for part in (new_kernel, ramdisk, second, recdtbo, dtb):
     sha.update(part); sha.update(struct.pack("<I", len(part)))
