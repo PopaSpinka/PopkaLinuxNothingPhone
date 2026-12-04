@@ -13,6 +13,7 @@ add_executable(naomid main.cpp
     cable.cpp cable.h
     gpu.cpp gpu.h
     perf.cpp perf.h
+    diag.cpp diag.h
     system.cpp system.h
     update.cpp update.h
     android.cpp android.h

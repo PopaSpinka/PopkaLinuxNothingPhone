@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+# Профиль процессора потока движка с именами функций (docs/DIAG.md, «Профиль с именами»).
+# Запуск: naomi-perfnames perf.txt perf.maps webenginecore.syms.gz [мин. мс]
+#   perf.txt  — perf script -F time,ip,sym,dso; perf.maps — строки /proc/PID/maps браузера;
+#   таблица имён — из пакета qt6-qtwebengine-syms того же выпуска, что стоит на телефоне.
+import re,sys,gzip,bisect,collections
+MIN=float(sys.argv[4]) if len(sys.argv)>4 else 10
+base=None
+for l in open(sys.argv[2]):
+    if 'WebEngineCore' in l and ' 00000000 ' in l: base=int(l.split('-')[0],16)
+A=[];N=[]
+for l in gzip.open(sys.argv[3],'rt',errors='replace'):
+    p=l.rstrip('\n').split(None,2)
+    if len(p)==3 and p[1] in 'TtWw':
+        A.append(int(p[0],16)); N.append(p[2])
+def name(ip):
+    i=bisect.bisect_right(A,ip-base)-1
+    return N[i] if i>=0 else '?'
+def short(n):
+    n=re.sub(r'\(.*','',n); n=re.sub(r'<[^<>]*>','<>',n); n=re.sub(r'<[^<>]*>','<>',n)
+    return n[-90:]
+S=[];cur=None
+for l in open(sys.argv[1],errors='replace'):
+    m=re.match(r'\s*(\d+\.\d+):',l)
+    if m: cur=[float(m[1])*1e3,[]]; S.append(cur); continue
+    m=re.match(r'\s+([0-9a-f]+)\s+(.*?)\s+\((.*)\)\s*$',l)
+    if m and cur:
+        dso=m[3].split('/')[-1]
+        cur[1].append(short(name(int(m[1],16))) if 'WebEngineCore' in dso else (m[2].split('+')[0] if m[2]!='[unknown]' else '')+'['+dso.split('.so')[0]+']')
+B=[];b=[]
+for s in S:
+    if b and s[0]-b[-1][0]>1.5: B.append(b); b=[]
+    b.append(s)
+B.append(b)
+big=[b for b in B if b[-1][0]-b[0][0]>=MIN]
+print('залпов дольше %.0f мс: %d (%s)'%(MIN,len(big),', '.join('%.0f'%(b[-1][0]-b[0][0]) for b in big)))
+leaf=collections.Counter(); inc=collections.Counter(); n=0
+for b in big:
+    for t,st in b:
+        if not st: continue
+        n+=1; leaf[st[0]]+=1
+        for f in set(st): inc[f]+=1
+print('образцов',n)
+print('--- на вершине (где именно шёл процессор):')
+for k,c in leaf.most_common(25): print('  %5.1f %%  %s'%(100*c/n,k))
+print('--- включительно (функция и всё, что она вызвала):')
+for k,c in inc.most_common(70): print('  %5.1f %%  %s'%(100*c/n,k))

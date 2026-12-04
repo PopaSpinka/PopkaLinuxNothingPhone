@@ -5,7 +5,8 @@
 #   tools/kernel build    — собрать пакет ядра: исходники системы + наш рецепт; пакет — в images/ (≈ 17 минут)
 #   tools/kernel install  — поставить собранный пакет на телефон и закрепить версию (нужен NAOMI_SUDO=пароль)
 # Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
-# (7.2.9-r3 → 7.2.9-r103): по ней видно, что ядро наше, и обновление системы его не заменит.
+# (7.2.9-r3 → 7.2.9-r103): по ней видно, что ядро наше, и обновление системы его не заменит. Плюс число из
+# device/kernel/release-bump — его поднимают, когда ядро менялось после открытого выпуска.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,6 +30,9 @@ update)
     ;;
 build)
     ls device/kernel/*.patch >/dev/null
+    # device/kernel/release-bump — сколько прибавить к номеру сверх «+100»: поднимается на 1, когда ядро менялось
+    # после открытого выпуска (docs/KERNEL.md, «Номер версии и выпуски»)
+    BUMP=$(grep -E '^[0-9]+$' device/kernel/release-bump 2>/dev/null | head -1 || true); BUMP=${BUMP:-0}
     vm "set -e -o pipefail                                  # сбой сборки не прятать за tail
         cd $APORT
         git checkout -q -- . && git clean -qfd .            # чистый рецепт системы
@@ -48,8 +52,9 @@ build)
             sed -i \"/^# \$key is not set/d; /^\$key=/d\" \$cfg
             echo \"\$line\" >> \$cfg
         done
-        sed -i \"s/^pkgrel=.*/pkgrel=\$((up + 100))/\" APKBUILD
-        echo \"собираю \$(sed -n 's/^pkgver=//p' APKBUILD)-r\$((up + 100))\"
+        rel=\$((up + 100 + $BUMP))
+        sed -i \"s/^pkgrel=.*/pkgrel=\$rel/\" APKBUILD
+        echo \"собираю \$(sed -n 's/^pkgver=//p' APKBUILD)-r\$rel\"
         pmbootstrap -y checksum $PKG >/dev/null 2>&1
         pmbootstrap -y build --force $PKG 2>&1 | tail -4"
     apk=$(vm "ls -t \$HOME/.local/var/pmbootstrap/packages/*/aarch64/$PKG-*-r1[0-9][0-9].apk | head -1")

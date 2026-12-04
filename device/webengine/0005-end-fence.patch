@@ -1,0 +1,41 @@
+--- a/src/3rdparty/chromium/gpu/command_buffer/service/shared_image/gl_ozone_image_representation.cc
++++ b/src/3rdparty/chromium/gpu/command_buffer/service/shared_image/gl_ozone_image_representation.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "gpu/command_buffer/service/shared_image/gl_ozone_image_representation.h"
++#include <stdlib.h>
++#include <string.h>
++
+ #include <memory>
+ 
+ #include "base/check.h"
+@@ -13,6 +16,7 @@
+ #include "gpu/command_buffer/service/shared_image/ozone_image_gl_textures_holder.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+ #include "gpu/command_buffer/service/texture_manager.h"
++#include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_fence.h"
+ 
+ namespace gpu {
+@@ -83,6 +87,20 @@
+ 
+ void GLTexturePassthroughOzoneImageRepresentation::EndAccess() {
+   gfx::GpuFenceHandle fence;
++  // QTWEBENGINE_END_FENCE=flush: after a write, hand the work to the driver without asking for a fence file.
++  // With Mesa's threaded driver a native fence can only be made by waiting until the driver thread has run
++  // everything queued so far, raster of new tiles included: the GPU thread slept here for 8 ms on average and up
++  // to 40 ms, with the finished frame in hand. The kernel still orders the reader after the writer (implicit sync
++  // on the dma-buf) once the flush has reached it.
++  static const bool flush_only = [] {
++    const char* v = getenv("QTWEBENGINE_END_FENCE");
++    return v && !strcmp(v, "flush");
++  }();
++  if (flush_only &&
++      current_access_mode_ == GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM) {
++    if (need_end_fence_)
++      glFlush();
++  } else
+   // ChromeOS VMs don't support gpu fences, so there is no good way to
+   // synchronize with GL.
+   if (gl::GLFence::IsGpuFenceSupported() && need_end_fence_) {

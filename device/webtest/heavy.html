@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- Тяжёлая страница для замеров прокрутки (docs/DIAG.md, docs/SMOOTH.md, раздел 10): устроена как лента новостей
+     с рекламой, но от загрузки к загрузке не меняется. Закреплённая шапка, 36 больших картинок (heavy.py), много
+     текста разными шрифтами, тени и скругления, два «баннера» с движением (перерисовываются 10 раз в секунду, как
+     мигающая реклама), закреплённый баннер внизу. Сети не нужно. -->
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тяжёлая лента</title>
+<style>
+html, body { margin: 0; background: #23303f; color: #111; font: 16px/1.35 sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: #0a6fc2; color: #fff; padding: 10px 14px; font: bold 22px sans-serif;
+         box-shadow: 0 2px 8px rgba(0,0,0,.5); display: flex; gap: 14px; align-items: center; }
+header input { flex: 1; height: 30px; border: 0; border-radius: 3px; }
+nav { background: #0a6fc2; color: #fff; padding: 6px 14px 10px; font: 14px sans-serif; letter-spacing: .5px; }
+.ad { height: 96px; margin: 0 0 8px; color: #fff; font: bold 26px/96px serif; text-align: center; overflow: hidden;
+      background: linear-gradient(90deg, #142b55, #3d6fb5 50%, #142b55); }
+.card { background: #fff; margin: 0 0 10px; padding: 12px; display: flex; gap: 12px; border-radius: 4px;
+        box-shadow: 0 1px 6px rgba(0,0,0,.45); }
+.card img { width: 44%; aspect-ratio: 900 / 620; border-radius: 6px; object-fit: cover; }
+.card h2 { margin: 0 0 8px; font: bold 21px/1.2 "Roboto Condensed", sans-serif; }
+.card p { margin: 0 0 6px; font-size: 14px; color: #444; }
+.card small { color: #8a94a0; font-size: 15px; display: flex; justify-content: space-between; }
+.wide { display: block; } .wide img { width: 100%; }
+#stick { position: fixed; left: 0; right: 0; bottom: 0; height: 64px; background: #f2f2f2; color: #c00; font: bold 24px/64px sans-serif;
+         text-align: center; box-shadow: 0 -2px 8px rgba(0,0,0,.4); }
+</style></head><body>
+<header>4 ЛЕНТА <input></header>
+<nav>ТЕХНИКА ▾ &nbsp; ОБЗОРЫ ▾ &nbsp; ИГРЫ &nbsp; ФОРУМ</nav>
+<div id="feed"></div>
+<div id="stick" class="blink">Распродажа −50 %</div>
+<script>
+const words = ('Опрос довольны ли вы своим нынешним смартфоном Игровой монитор получил подсветку и поддержку двух режимов ' +
+  'Опубликованы первые примеры снимков на камеру Новая технология улучшает точность передачи цвета Обзор часов ' +
+  'маленькая инженерная победа Представлен ноутбук с экраном нового поколения Производитель рассказал о планах на год').split(' ');
+let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const text = n => Array.from({length: n}, () => words[Math.floor(rnd() * words.length)]).join(' ');
+const feed = document.getElementById('feed'); let html = '';
+for (let i = 0; i < 72; i++) {
+  if (i % 9 === 4) html += `<div class="ad blink">Холодильники с технологией № ${i}</div>`;
+  const wide = i % 6 === 5;
+  html += `<div class="card${wide ? ' wide' : ''}"><img src="heavy/${String(i % 36).padStart(2, '0')}.png" loading="lazy">
+    <div><h2>${text(8)}</h2><p>${text(wide ? 40 : 14)}</p><small><span>3.12.26</span><span>💬 ${Math.floor(rnd() * 200)}</span></small></div></div>`;
+}
+feed.innerHTML = html;
+// «реклама с движением»: 10 раз в секунду меняется фон — движку приходится перерисовывать эти куски страницы
+// heavy.html?still — без движения: страница после загрузки не меняется вовсе
+let tick = 0;
+if (!location.search.includes('still')) setInterval(() => { tick++; for (const el of document.querySelectorAll('.blink'))
+  el.style.backgroundPosition = (tick * 13 % 200) + 'px 0', el.style.letterSpacing = (tick % 4) + 'px'; }, 100);
+</script></body></html>

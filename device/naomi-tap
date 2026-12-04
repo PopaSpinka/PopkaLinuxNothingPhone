@@ -59,10 +59,17 @@ def main():
     ev(EV_ABS, ABS_MT_TRACKING_ID, int(time.time() * 10) % 60000 + 1)
     ev(EV_ABS, ABS_MT_TOUCH_MAJOR, 8)
     ev(EV_KEY, BTN_TOUCH, 1)
-    steps = max(1, ms // 8)
+    # как настоящий тачскрин: сообщение каждые 4 мс (tools/phone touchrate: 250 раз в секунду). Положение считается
+    # по часам в момент сообщения, а не по номеру шага: если Python проспал лишнего, палец всё равно лежит на ровной
+    # линии «положение от времени» — иначе замер плавности ловил бы рывки самого искусственного пальца
+    steps = max(1, ms // 4)
+    start = time.monotonic()
     for i in range(steps + 1):
-        pos(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
-        time.sleep(ms / 1000 / steps)
+        wait = start + ms / 1000 * i / steps - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        part = min(1.0, (time.monotonic() - start) * 1000 / ms) if i < steps else 1.0
+        pos(x1 + (x2 - x1) * part, y1 + (y2 - y1) * part)
     ev(EV_ABS, ABS_MT_TRACKING_ID, -1)
     ev(EV_KEY, BTN_TOUCH, 0)
     ev(EV_SYN, SYN_REPORT, 0)

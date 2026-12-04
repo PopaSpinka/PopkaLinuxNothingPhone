@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Линейка для замера «что видит глаз» (docs/DIAG.md): слева 19 полос — красная, 17 разрядов кода Грея, синяя.
+     Единица линейки — один пиксель экрана. Оболочка читает строку пикселей каждого кадра (frame_meter.cpp,
+     readRuler) и узнаёт, насколько страница сдвинулась от кадра к кадру. -->
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Линейка прокрутки</title>
+<style>
+html, body { margin: 0; background: #101010; color: #ddd; font: 16px sans-serif; }
+#ruler { position: absolute; left: 0; top: 0; display: flex; }
+#ruler div { flex: none; }
+</style></head><body>
+<div id="ruler"></div>
+<script>
+const dpr = window.devicePixelRatio, u = 1 / dpr, bits = 17, total = 1 << bits;
+const ruler = document.getElementById('ruler');
+const strip = bg => { const d = document.createElement('div'); d.style.width = 55 * u + 'px';
+                      d.style.height = total * u + 'px'; d.style.background = bg; ruler.appendChild(d); };
+strip('#ff0000');
+for (let i = 0; i < bits; i++) {
+  const a = (1 << i) * u, b = 3 * a, p = 4 * a;
+  strip(`repeating-linear-gradient(to bottom, #000 0, #000 ${a}px, #fff ${a}px, #fff ${b}px, #000 ${b}px, #000 ${p}px)`);
+}
+strip('#0000ff');
+document.body.style.height = total * u + 'px';
+console.log('ruler dpr=' + dpr + ' width=' + innerWidth);
+</script></body></html>

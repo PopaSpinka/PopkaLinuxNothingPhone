@@ -3,6 +3,9 @@ if(NAOMI_MAINLINE)
 add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     display_stats.cpp display_stats.h
     frame_meter.cpp frame_meter.h
+    motion_hold.cpp motion_hold.h
+    beat_gate.cpp beat_gate.h
+    thread_boost.cpp thread_boost.h
     power.cpp power.h
     project_file.cpp project_file.h
     wallpaper_store.cpp wallpaper_store.h
@@ -16,7 +19,9 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     unix_signals.cpp unix_signals.h
     code_pin.cpp code_pin.h
     app_launcher.cpp app_launcher.h
-    shell_compositor.cpp shell_compositor.h)
+    web_settings.cpp web_settings.h
+    shell_compositor.cpp shell_compositor.h
+    shell_touch.cpp shell_touch.h)
 # камера (camera_device.cpp, docs/CAMERA.md): пакет libcamera-dev
 pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
 target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBCAMERA)
@@ -24,6 +29,19 @@ set_source_files_properties(camera_device.cpp PROPERTIES COMPILE_OPTIONS -std=gn
 target_include_directories(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/display)   # naomi_display.h — только заголовок
 target_link_libraries(naomi-shell PRIVATE naomi-input Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Quick Qt6::QuickPrivate Qt6::DBus
                       Qt6::Network Qt6::WaylandCompositor Qt6::WaylandCompositorPrivate)
+# Проба «страница внутри оболочки» (docs/SMOOTH.md, раздел 10): движок браузера в процессе оболочки, без окна
+# Wayland между ними. По умолчанию не собирается: cmake -DNAOMI_WEB_INSIDE=ON; включается переменной
+# NAOMI_WEB_INSIDE=АДРЕС в окружении оболочки
+option(NAOMI_WEB_INSIDE "Проба: страница браузера внутри оболочки" OFF)
+if(NAOMI_WEB_INSIDE AND TARGET Qt6::WebEngineQuick)
+    # файл из чужой папки automoc этой цели не обрабатывает — moc явно
+    qt_wrap_cpp(NAOMI_WEB_FILTER_MOC ${CMAKE_SOURCE_DIR}/apps/web/web_filter.h TARGET naomi-shell)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/apps/web/web_filter.h ${NAOMI_WEB_FILTER_MOC} PROPERTIES SKIP_AUTOMOC ON)
+    target_sources(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/apps/web/web_filter.cpp ${NAOMI_WEB_FILTER_MOC})
+    target_include_directories(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/apps/web)
+    target_compile_definitions(naomi-shell PRIVATE NAOMI_WEB_INSIDE)
+    target_link_libraries(naomi-shell PRIVATE Qt6::WebEngineQuick Qt6::WebEngineCore)
+endif()
 else()
 add_executable(naomi-shell main.cpp
     display_stats.cpp display_stats.h
@@ -59,7 +77,8 @@ add_executable(naomi-shell main.cpp
     term_screen.cpp term_screen.h
     term_link.cpp term_link.h
     term_view.cpp term_view.h
-    shell_compositor.cpp shell_compositor.h)
+    shell_compositor.cpp shell_compositor.h
+    shell_touch.cpp shell_touch.h)
 target_include_directories(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/display)
 # ввод текста (модуль «naomi», исправление опечаток) — общая библиотека shell/input, как у программ;
 # трансляция экрана — shell/stream, «Файлы» рабочего стола — shell/files; связь с браузером — сокет (Network)

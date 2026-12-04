@@ -14,9 +14,22 @@ Environment=QT_QPA_EGLFS_INTEGRATION=eglfs_kms
 Environment=QT_QPA_EGLFS_KMS_ATOMIC=1
 # плотность: 1080 пикселей = 393 точки
 Environment=QT_SCALE_FACTOR=2.75
-# кадры программ — через linux-dmabuf (старого wl_drm в Mesa больше нет)
-Environment=QT_WAYLAND_CLIENT_BUFFER_INTEGRATION=linux-dmabuf-unstable-v1
-# счёт кадров для замеров плавности (tools/phone bench, docs/SMOOTH.md)
+# кадры программ — через linux-dmabuf версии 4 (ключ linux-dmabuf-v1): она сообщает программе, каким видеочипом
+# рисовать. Ключ linux-dmabuf-unstable-v1 — версия 3, без этого: Mesa в программе молча рисовала процессором
+# (llvmpipe) — так тормозил браузер (docs/SMOOTH.md, «Окна программ рисовал процессор»)
+Environment=QT_WAYLAND_CLIENT_BUFFER_INTEGRATION=linux-dmabuf-v1
+# передача кадра экрану — в потоке оболочки, а не в общей очереди ядра (shell/kmsflip/kmsflip.c; docs/SMOOTH.md,
+# раздел 7). Убрать строку или добавить NAOMI_KMS_NONBLOCK=1 — как было у Qt
+Environment=LD_PRELOAD=%h/naomi/build/kmsflip/libnaomi-kmsflip.so
+# касания — сразу, а не «придержать до следующего кадра» (docs/SMOOTH.md, раздел 8): Qt Quick по умолчанию копит
+# касания до своего кадра — и оболочка, и программа; страница в браузере получала то ни одного касания за кадр, то
+# двойную порцию. Переменная читается при загрузке Qt, поэтому здесь, а не в коде; программам передаётся
+Environment=QML_NO_TOUCH_COMPRESSION=1
+# кадр оболочки — сразу, как программа отдала свой (docs/SMOOTH.md, раздел 9): Qt перед каждым кадром ждёт «вдруг
+# придёт что-то ещё» — 5 мс, на 120 Гц 2 мс. У этого экрана на приём кадра около миллисекунды, и ожидание съедало весь
+# запас: замер — 2,3 мс от кадра программы до начала кадра оболочки, без ожидания 0,2 мс
+Environment=QT_QPA_UPDATE_IDLE_TIME=0
+# счёт кадров для замеров плавности (tools/phone bench, tools/phone frames, docs/SMOOTH.md)
 Environment=NAOMI_FRAMESTATS=1
 # код 75 — «перезапусти» (смена настроек экрана), остальное — падение
 Restart=on-failure

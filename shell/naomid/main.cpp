@@ -9,6 +9,7 @@
 #include "cable.h"
 #include "cell.h"
 #include "charge.h"
+#include "diag.h"
 #include "gpu.h"
 #include "net.h"
 #include "perf.h"
@@ -50,10 +51,11 @@ int main(int argc, char **argv)
     System system;
     Android android;
     Update update;
+    Diag diag;
     // сначала объекты, потом имя: клиент, увидевший имя, сразу находит всё
     for (BusObject *o :
          std::initializer_list<BusObject *>{&battery, &charge, &wifi, &cell, &audio, &bluetooth, &sensors, &net, &cable, &gpu,
-                                             &perf, &system, &android, &update})
+                                             &perf, &system, &android, &update, &diag})
         if (!o->publish())
             return 1;
     if (!bus.registerService("org.naomi.Phone")) {

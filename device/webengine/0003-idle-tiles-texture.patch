@@ -1,0 +1,213 @@
+--- a/src/3rdparty/chromium/gpu/command_buffer/service/gr_cache_controller.cc
++++ b/src/3rdparty/chromium/gpu/command_buffer/service/gr_cache_controller.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/command_buffer/service/gr_cache_controller.h"
+ 
+ #include <chrono>
++#include <cstdlib>
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -20,6 +21,21 @@
+ namespace gpu {
+ namespace raster {
+ 
++namespace {
++// QTWEBENGINE_GR_IDLE_SECONDS=N (1..600): how long GPU resources may stay unused before Skia frees them, and how
++// long the context has to be idle before the whole cache is purged. Chromium hard-codes one second for both: a
++// reader who pauses for two seconds pays for every tile texture and render target again when scrolling resumes
++// (and Mesa returns the memory to the kernel after the same second). Unset: one second, as before.
++int IdleSeconds() {
++  static const int seconds = [] {
++    const char* v = getenv("QTWEBENGINE_GR_IDLE_SECONDS");
++    const int n = v ? atoi(v) : 0;
++    return n >= 1 && n <= 600 ? n : 1;
++  }();
++  return seconds;
++}
++}  // namespace
++
+ GrCacheController::GrCacheController(SharedContextState* context_state)
+     : context_state_(context_state),
+       task_runner_(base::SingleThreadTaskRunner::HasCurrentDefault()
+@@ -53,7 +69,7 @@
+ 
+   PerformDeferredCleanup();
+ 
+-  constexpr int kIdleCleanupDelaySeconds = 1;
++  const int kIdleCleanupDelaySeconds = IdleSeconds();
+   purge_gr_cache_cb_.Reset(base::BindOnce(&GrCacheController::PurgeGrCache,
+                                           base::Unretained(this),
+                                           current_idle_id_));
+@@ -75,7 +91,7 @@
+ #if BUILDFLAG(IS_MAC)
+   constexpr int kOldResourceDelaySeconds = 5;
+ #else
+-  constexpr int kOldResourceDelaySeconds = 1;
++  const int kOldResourceDelaySeconds = IdleSeconds();
+ #endif
+   // Here we ask GrContext to free any resources that haven't been used in
+   // a long while even if it is under budget. Below we set a call back to
+--- a/src/3rdparty/chromium/third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.cc
++++ b/src/3rdparty/chromium/third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.cc
+@@ -5,6 +5,8 @@
+ #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.h"
+ 
+ #include <algorithm>
++#include <cstdio>
++#include <cstdlib>
+ #include <tuple>
+ 
+ #include "base/base_switches.h"
+@@ -521,6 +523,15 @@
+       cc::ImageDecodeCacheUtils::GetWorkingSetBytesForImageDecode(
+           /*for_renderer=*/true);
+ 
++  // QTWEBENGINE_GPU_TILE=WxH: upper bound for GPU raster tiles. By default a tile is the viewport width by a
++  // quarter of its height (about 1088x608 on a 1080x2400 phone), and rastering one tile is a single piece of work
++  // on the GPU thread that the display compositor has to wait behind. Smaller tiles make that piece shorter.
++  if (const char* tile = getenv("QTWEBENGINE_GPU_TILE")) {
++    int w = 0, h = 0;
++    if (sscanf(tile, "%dx%d", &w, &h) == 2 && w >= 128 && h >= 128 && w <= 4096 && h <= 4096)
++      settings.max_gpu_raster_tile_size = gfx::Size(w, h);
++  }
++
+   if (using_low_memory_policy) {
+     // RGBA_4444 textures are only enabled:
+     //  - If the user hasn't explicitly disabled them
+--- a/src/core/compositor/native_skia_output_device.cpp
++++ b/src/core/compositor/native_skia_output_device.cpp
+@@ -240,8 +240,26 @@
+     m_backBuffer->endWriteSkia(true);
+ }
+ 
++bool NativeSkiaOutputDevice::keepTextures()
++{
++    static const bool keep = qEnvironmentVariableIntValue("QTWEBENGINE_KEEP_TEXTURE") > 0;
++    return keep;
++}
++
++void NativeSkiaOutputDevice::runStaleTextureCleanups()
++{
++    std::vector<std::function<void()>> stale;
++    {
++        QMutexLocker locker(&m_staleMutex);
++        stale.swap(m_staleTextures);
++    }
++    for (auto &cleanup : stale)
++        cleanup();
++}
++
+ void NativeSkiaOutputDevice::swapFrame()
+ {
++    runStaleTextureCleanups();
+     QMutexLocker locker(&m_mutex);
+     if (swapQueueDepth()) {
+         if (m_queue.empty())
+@@ -310,8 +328,20 @@
+ 
+ void NativeSkiaOutputDevice::releaseResources()
+ {
++    runStaleTextureCleanups();
+     if (m_frontBuffer)
+-        m_frontBuffer->freeTexture();
++        m_frontBuffer->freeTexture(true);
++    if (keepTextures()) {
++        QMutexLocker locker(&m_mutex);
++        if (m_middleBuffer)
++            m_middleBuffer->freeTexture(true);
++        if (m_backBuffer)
++            m_backBuffer->freeTexture(true);
++        for (auto &buffer : m_queue)
++            buffer->freeTexture(true);
++        for (auto &buffer : m_free)
++            buffer->freeTexture(true);
++    }
+ }
+ 
+ bool NativeSkiaOutputDevice::textureIsFlipped()
+@@ -355,6 +385,12 @@
+ {
+     // FIXME: Can't be called in case of threaded rendering with unexposed window.
+     //DCHECK(!textureCleanupCallback);
++    if (textureCleanupCallback && keptGlTexture) {
++        // a kept texture: this is the GPU thread, hand the cleanup to the render thread
++        QMutexLocker locker(&m_parent->m_staleMutex);
++        m_parent->m_staleTextures.push_back(std::move(textureCleanupCallback));
++        textureCleanupCallback = nullptr;
++    }
+     if (textureCleanupCallback)
+         qWarning("NativeSkiaOutputDevice: Leaking graphics resources.");
+ 
+@@ -550,8 +586,11 @@
+     }
+ }
+ 
+-void NativeSkiaOutputDevice::Buffer::freeTexture()
++void NativeSkiaOutputDevice::Buffer::freeTexture(bool force)
+ {
++    if (!force && keptGlTexture)
++        return;
++    keptGlTexture = 0;
+     if (textureCleanupCallback) {
+         textureCleanupCallback();
+         textureCleanupCallback = nullptr;
+--- a/src/core/compositor/native_skia_output_device.h
++++ b/src/core/compositor/native_skia_output_device.h
+@@ -112,7 +112,8 @@
+         std::vector<GrBackendSemaphore> takeEndWriteSkiaSemaphores();
+         void beginPresent();
+         void endPresent();
+-        void freeTexture();
++        // force: really free it (the scene graph is going away); otherwise a kept texture stays (keepTextures())
++        void freeTexture(bool force = false);
+         void createFence();
+         void consumeFence();
+ 
+@@ -129,6 +130,8 @@
+         viz::SharedImageFormat sharedImageFormat() const { return m_skiaRepresentation->format(); }
+ 
+         std::function<void()> textureCleanupCallback;
++        // QTWEBENGINE_KEEP_TEXTURE=1: GL texture the window made from this buffer, kept while the buffer lives
++        uint32_t keptGlTexture = 0;
+ 
+     private:
+         void createSkImageOnGPUThread();
+@@ -157,6 +160,15 @@
+     };
+ 
+ protected:
++    // QTWEBENGINE_KEEP_TEXTURE=1: the window imports each buffer into a GL texture once and keeps it, instead of
++    // importing and deleting one for every frame.
++    static bool keepTextures();
++    // Cleanups of kept textures whose buffer died on the GPU thread; the render thread runs them (swapFrame).
++    // Declared before the buffers: they push here from their destructors.
++    QMutex m_staleMutex;
++    std::vector<std::function<void()>> m_staleTextures;
++    void runStaleTextureCleanups();
++
+     scoped_refptr<gpu::SharedContextState> m_contextState;
+     std::unique_ptr<Buffer> m_frontBuffer;
+     bool m_readyWithTexture = false;
+--- a/src/core/compositor/native_skia_output_device_opengl.cpp
++++ b/src/core/compositor/native_skia_output_device_opengl.cpp
+@@ -298,7 +298,9 @@
+ #endif // BUILDFLAG(IS_OZONE_X11) && QT_CONFIG(xcb_glx_plugin)
+ 
+ #if QT_CONFIG(egl)
+-        if (OzoneUtilQt::usingEGL()) {
++        if (OzoneUtilQt::usingEGL() && m_frontBuffer->keptGlTexture) {
++            glTexture = m_frontBuffer->keptGlTexture;   // QTWEBENGINE_KEEP_TEXTURE: imported before
++        } else if (OzoneUtilQt::usingEGL()) {
+             qCDebug(lcWebEngineCompositor, "EGL: Importing NativePixmap into GL Texture.");
+ 
+             EGLHelper *eglHelper = EGLHelper::instance();
+@@ -362,6 +364,8 @@
+                 cleanupContext.deleteTexture(glTexture);
+                 eglFun->eglDestroyImage(eglDisplay, eglImage);
+             };
++            if (keepTextures())
++                m_frontBuffer->keptGlTexture = glTexture;
+         }
+ #endif // QT_CONFIG(egl)
+     } else {

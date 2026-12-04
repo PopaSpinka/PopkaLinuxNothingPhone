@@ -1,3 +1,9 @@
+#include <cerrno>
+#include <cstring>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include "perf.h"
 
 #include "gpu.h"
@@ -75,6 +81,7 @@ Perf::Perf(Gpu *gpu, QObject *parent)
 {
     set("Desk", false);
     set("Smooth", false);
+    set("Awake", false);
     m_watch.setConnection(bus());
     m_watch.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
     connect(&m_watch, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &who) {
@@ -83,11 +90,25 @@ Perf::Perf(Gpu *gpu, QObject *parent)
             qCInfo(lcPerf, "стол на полную: %s ушёл с шины — отпускаю", qPrintable(who));
             apply();
         }
+        if (m_awakeHolders.remove(who)) {
+            set("Awake", !m_awakeHolders.isEmpty());
+            awake(desk() || !m_awakeHolders.isEmpty());
+        }
         if (m_smoothHolders.remove(who)) {
             qCInfo(lcPerf, "экран плавно: %s ушёл с шины — отпускаю", qPrintable(who));
             applySmooth();
         }
     });
+    // Память под буферы видеочипа ядро выдаёт крупными блоками (до 2 МБ), а не страницами по 4 КБ
+    // (docs/SMOOTH.md, раздел 15). Буферы — это общая память ядра (shmem); по страничке ядро набирало буфер
+    // нового куска страницы браузера 15–50 мс, и всё это время стоял готовый кадр. Мощности не добавляет.
+    // «within_size» — крупный блок только там, где он целиком помещается в буфер. Выключить: пустой файл
+    // /etc/naomi/no-big-pages (тогда значение не трогаем), вернуть сразу — записать «never» в тот же файл ядра
+    const QString bigPages = QStringLiteral("/sys/kernel/mm/transparent_hugepage/shmem_enabled");
+    if (QFile::exists(bigPages) && !QFile::exists(QStringLiteral("/etc/naomi/no-big-pages"))) {
+        if (write(bigPages, "within_size"))
+            qCInfo(lcPerf, "память видеочипа: крупными блоками (shmem_enabled=within_size)");
+    }
     floors(false);   // служба могла упасть, держа
     skin(false);
     boostApps(false);
@@ -107,7 +128,8 @@ void Perf::HoldDesk(bool on)
         m_shellPid = bus().interface()->servicePid(who).value();
     } else {
         m_holders.remove(who);
-        m_watch.removeWatchedService(who);
+        if (!m_smoothHolders.contains(who) && !m_awakeHolders.contains(who))
+            m_watch.removeWatchedService(who);
     }
     apply();
 }
@@ -118,15 +140,66 @@ void Perf::HoldSmooth(bool on)
         return;
     const QString who = message().service();
     if (on) {
+        // Оболочке и программам, которые она запустит (предел наследуется), — право поднимать своим потокам место
+        // в очереди процессора до nice −10 (docs/SMOOTH.md, раздел 12). Без него все потоки браузера равны: поток,
+        // отдающий кадры, ждал процессор по 4–6 мс за фоновой отрисовкой. Мощности это не добавляет — только
+        // очередь; выше −10 и приоритета реального времени этим не получить
+        const uint pid = bus().interface()->servicePid(who).value();
+        const rlimit nice{30, 30};   // предел 30 — это nice до 20 − 30 = −10
+        if (pid && prlimit(pid_t(pid), RLIMIT_NICE, &nice, nullptr) != 0)
+            qCWarning(lcPerf, "право на приоритет потоков процессу %u: %s", pid, strerror(errno));
         m_smoothHolders.insert(who);
         if (!m_watch.watchedServices().contains(who))
             m_watch.addWatchedService(who);
     } else {
         m_smoothHolders.remove(who);
-        if (!m_holders.contains(who))
+        if (!m_holders.contains(who) && !m_awakeHolders.contains(who))
             m_watch.removeWatchedService(who);
     }
     applySmooth();
+}
+
+void Perf::HoldAwake(bool on)
+{
+    if (!calledFromDBus())
+        return;
+    const QString who = message().service();
+    if (on) {
+        m_awakeHolders.insert(who);
+        if (!m_watch.watchedServices().contains(who))
+            m_watch.addWatchedService(who);
+    } else {
+        m_awakeHolders.remove(who);
+        if (!m_holders.contains(who) && !m_smoothHolders.contains(who))
+            m_watch.removeWatchedService(who);
+    }
+    set("Awake", !m_awakeHolders.isEmpty());   // в журнал не пишем: меняется на каждое движение
+    awake(desk() || !m_awakeHolders.isEmpty());
+}
+
+bool Perf::RealtimeThread(int tid)
+{
+    if (!calledFromDBus() || tid <= 0)
+        return false;
+    const uint pid = bus().interface()->servicePid(message().service()).value();
+    if (!pid || !QFile::exists(QStringLiteral("/proc/%1/task/%2").arg(pid).arg(tid))) {
+        qCWarning(lcPerf, "приоритет потоку %d: это не поток зовущего (процесс %u)", tid, pid);
+        return false;
+    }
+    rlimit limit{};
+    if (prlimit(pid_t(pid), RLIMIT_RTTIME, nullptr, &limit) != 0 || limit.rlim_max > 200000) {
+        qCWarning(lcPerf, "приоритет потоку %d: процесс %u не ограничил себе непрерывную работу", tid, pid);
+        return false;
+    }
+    sched_param param{};
+    param.sched_priority = 5;
+    // прямой вызов ядра: sched_setscheduler в библиотеке musl — заглушка («не реализовано»)
+    if (syscall(SYS_sched_setscheduler, tid, SCHED_FIFO | SCHED_RESET_ON_FORK, &param) != 0) {
+        qCWarning(lcPerf, "приоритет потоку %d: %s", tid, strerror(errno));
+        return false;
+    }
+    qCInfo(lcPerf, "поток %d процесса %u — кадр экрану вне очереди", tid, pid);
+    return true;
 }
 
 void Perf::applySmooth()
@@ -153,7 +226,7 @@ void Perf::apply()
     if (on == desk())
         return;
     floors(on);
-    awake(on);
+    awake(on || !m_awakeHolders.isEmpty());
     boostShell(on);
     boostApps(on);
     m_gpu->holdTop(on);

@@ -19,9 +19,17 @@ find_package(PkgConfig REQUIRED)
 if(NAOMI_MAINLINE)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui GuiPrivate Qml Quick QuickPrivate DBus Network WaylandCompositor
                                               WaylandCompositorPrivate ShaderTools)
+    # «Браузер» (apps/web, docs/WEB.md) — если в системе есть Qt WebEngine с заголовками (qt6-qtwebengine-dev)
+    find_package(Qt6 6.5 QUIET COMPONENTS WebEngineQuick WebEngineCore Sql)
     add_subdirectory(input)
     add_subdirectory(app)
+    add_subdirectory(kmsflip)
     add_subdirectory(naomid)
+    if(TARGET Qt6::WebEngineQuick AND TARGET Qt6::Sql)
+        add_subdirectory(apps/web)
+    else()
+        message(STATUS "Qt WebEngine нет — «Браузер» не собирается (docs/WEB.md)")
+    endif()
 else()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui GuiPrivate Qml Quick QuickPrivate DBus Network Sql WaylandCompositor
                                               WaylandCompositorPrivate

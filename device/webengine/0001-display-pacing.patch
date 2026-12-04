@@ -1,0 +1,333 @@
+--- a/src/core/render_widget_host_view_qt.cpp
++++ b/src/core/render_widget_host_view_qt.cpp
+@@ -64,6 +64,14 @@
+ #include <QScreen>
+ #include <QWindow>
+ 
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
+ namespace QtWebEngineCore {
+ 
+ enum ImStateFlags {
+@@ -964,6 +972,177 @@
+     return widget_type_ == content::WidgetType::kPopup;
+ }
+ 
++// Display pacing. Chromium's frame clock (the BeginFrame source of the root compositor) runs at 60 Hz unless it is
++// told the display's rate; nothing here told it, so a 120 Hz display got 60 frames per second. Now the view passes
++// the display's rate and keeps the clock in phase with the display.
++//   QTWEBENGINE_VSYNC=off|rate|lock   off: as before (60 Hz); rate: only the rate; lock (default): rate and phase
++//   QTWEBENGINE_VSYNC_HZ=<n>          use this rate instead of QScreen::refreshRate()
++//   QTWEBENGINE_VSYNC_FILE=<path>     follow the display's real vsync, published by the compositor in this file
++//   QTWEBENGINE_VSYNC_OFFSET_US=<n>   shift the clock relative to the reference (default 0)
++//   QTWEBENGINE_VSYNC_SLEW_US=<n>     with a file: move the clock by at most this much per frame (default 25)
++//   QTWEBENGINE_VSYNC_SLOP_US=<n>     without a file: re-phase only when off by more than this (default 2000)
++// The file (QTWEBENGINE_VSYNC_FILE) is the precise way: 24 bytes, mapped read-only, written by the process that
++// sees the display's vsync events: uint32 magic 'VSYN', uint32 sequence (odd while being written), int64 time of
++// a recent vsync and int64 period, both in nanoseconds of CLOCK_MONOTONIC. The frame clock then follows it
++// smoothly: a display's period is not exactly its nominal one and wanders, and any jump of the frame clock is a
++// visible jerk of a scroll animation, because animations are sampled at frame times. Without a file, "lock"
++// re-phases the clock to the moment the Qt Quick window handed a frame over; that reference is noisy (it depends
++// on when Chromium's own frame arrived), and re-phasing jumps.
++namespace {
++struct VSyncConfig
++{
++    enum Mode { Off, Rate, Lock };
++    Mode mode = Lock;
++    double hz = 0;
++    base::TimeDelta offset;
++    base::TimeDelta slop = base::Microseconds(2000);
++    base::TimeDelta slew = base::Microseconds(25);
++    QByteArray file;
++
++    VSyncConfig()
++    {
++        const QByteArray modeName = qgetenv("QTWEBENGINE_VSYNC");
++        if (modeName == "off")
++            mode = Off;
++        else if (modeName == "rate")
++            mode = Rate;
++        bool ok = false;
++        const double rate = qgetenv("QTWEBENGINE_VSYNC_HZ").toDouble(&ok);
++        if (ok && rate >= 10 && rate <= 1000)
++            hz = rate;
++        int value = qEnvironmentVariableIntValue("QTWEBENGINE_VSYNC_OFFSET_US", &ok);
++        if (ok)
++            offset = base::Microseconds(value);
++        value = qEnvironmentVariableIntValue("QTWEBENGINE_VSYNC_SLOP_US", &ok);
++        if (ok && value >= 0)
++            slop = base::Microseconds(value);
++        value = qEnvironmentVariableIntValue("QTWEBENGINE_VSYNC_SLEW_US", &ok);
++        if (ok && value > 0)
++            slew = base::Microseconds(value);
++        file = qgetenv("QTWEBENGINE_VSYNC_FILE");
++    }
++};
++
++// The compositor's vsync file, see above.
++class VSyncFile
++{
++public:
++    explicit VSyncFile(const QByteArray &path)
++    {
++        if (path.isEmpty())
++            return;
++        const int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC);
++        if (fd < 0)
++            return;
++        void *map = ::mmap(nullptr, sizeof(Record), PROT_READ, MAP_SHARED, fd, 0);
++        ::close(fd);
++        if (map != MAP_FAILED)
++            m_record = static_cast<const Record *>(map);
++    }
++
++    bool read(int64_t *timebaseNs, int64_t *periodNs) const
++    {
++        if (!m_record)
++            return false;
++        for (int attempt = 0; attempt < 4; ++attempt) {
++            const uint32_t before = m_record->sequence.load(std::memory_order_acquire);
++            if (before & 1)
++                continue;
++            const uint32_t magic = m_record->magic;
++            const int64_t timebase = m_record->timebaseNs;
++            const int64_t period = m_record->periodNs;
++            if (m_record->sequence.load(std::memory_order_acquire) != before)
++                continue;
++            if (magic != 0x4e595356u || period < 1000000 || period > 100000000)
++                return false;
++            *timebaseNs = timebase;
++            *periodNs = period;
++            return true;
++        }
++        return false;
++    }
++
++private:
++    struct Record
++    {
++        uint32_t magic;
++        std::atomic<uint32_t> sequence;
++        int64_t timebaseNs;
++        int64_t periodNs;
++    };
++    const Record *m_record = nullptr;
++};
++
++const VSyncConfig &vsyncConfig()
++{
++    static const VSyncConfig config;
++    return config;
++}
++
++const VSyncFile &vsyncFile()
++{
++    static const VSyncFile file(vsyncConfig().file);
++    return file;
++}
++} // namespace
++
++void RenderWidgetHostViewQt::frameSwapped(qint64 steadyMicros)
++{
++    const VSyncConfig &config = vsyncConfig();
++    if (config.mode == VSyncConfig::Off || m_vsyncInterval.is_zero())
++        return;
++
++    const base::TimeTicks now = base::TimeTicks::Now();
++    int64_t timebaseNs = 0;
++    int64_t periodNs = 0;
++    if (vsyncFile().read(&timebaseNs, &periodNs)) {
++        // base::TimeTicks is CLOCK_MONOTONIC on Linux, the clock of the file.
++        const base::TimeTicks vsync = base::TimeTicks() + base::Microseconds(timebaseNs / 1000);
++        if ((now - vsync).magnitude() < base::Milliseconds(500)) {
++            const base::TimeDelta interval = base::Microseconds((periodNs + 500) / 1000);
++            const base::TimeTicks target = vsync + config.offset;
++            // The point of the current clock nearest to the target, and how far it is from it.
++            const base::TimeDelta ahead = target - m_vsyncTimebase;
++            base::TimeDelta error = ahead % m_vsyncInterval;
++            if (error > m_vsyncInterval / 2)
++                error -= m_vsyncInterval;
++            else if (error < -m_vsyncInterval / 2)
++                error += m_vsyncInterval;
++            const base::TimeTicks nearest = target - error;
++            // Jump when the clock is not following yet, was idle, or is far off; otherwise slew.
++            const bool following = m_vsyncFollowing && now - m_vsyncSynced < base::Milliseconds(100)
++                    && error.magnitude() < m_vsyncInterval / 4;
++            m_vsyncSynced = now;
++            m_vsyncFollowing = true;
++            if (following && error.magnitude() < base::Microseconds(8) && interval == m_vsyncInterval)
++                return;
++            m_vsyncTimebase = following ? nearest + std::clamp(error, -config.slew, config.slew) : target;
++            m_vsyncInterval = interval;
++            m_uiCompositor->SetDisplayVSyncParameters(m_vsyncTimebase, m_vsyncInterval);
++            return;
++        }
++    }
++    m_vsyncFollowing = false;
++    if (config.mode != VSyncConfig::Lock)
++        return;
++
++    // The frame was handed over on the render thread; this runs later on the UI thread. Only differences of the
++    // steady clock are used, so its epoch does not have to match base::TimeTicks.
++    const qint64 nowMicros = std::chrono::duration_cast<std::chrono::microseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count();
++    const base::TimeDelta age = base::Microseconds(std::max<qint64>(0, nowMicros - steadyMicros));
++    const base::TimeTicks target = now - age + config.offset;
++
++    // How far the frame clock is from that moment, on the circle of one interval.
++    base::TimeDelta error = ((target - m_vsyncTimebase) % m_vsyncInterval).magnitude();
++    error = std::min(error, m_vsyncInterval - error);
++    if (error <= config.slop)
++        return;
++
++    m_vsyncTimebase = target;
++    m_uiCompositor->SetDisplayVSyncParameters(m_vsyncTimebase, m_vsyncInterval);
++}
++
+ bool RenderWidgetHostViewQt::updateScreenInfo()
+ {
+ 
+@@ -971,6 +1150,21 @@
+     if (!window)
+         return false;
+ 
++    if (vsyncConfig().mode != VSyncConfig::Off) {
++        double hz = vsyncConfig().hz;
++        if (hz <= 0 && window->screen())
++            hz = window->screen()->refreshRate();
++        if (hz >= 10 && hz <= 1000) {
++            const base::TimeDelta interval = base::Microseconds(static_cast<int64_t>(1000000.0 / hz + 0.5));
++            if (interval != m_vsyncInterval) {
++                m_vsyncInterval = interval;
++                if (m_vsyncTimebase.is_null())
++                    m_vsyncTimebase = base::TimeTicks::Now();
++                m_uiCompositor->SetDisplayVSyncParameters(m_vsyncTimebase, m_vsyncInterval);
++            }
++        }
++    }
++
+     display::ScreenInfos newScreenInfos = screenInfosFromQtForUpdate(window->screen());
+ 
+     // We always want to use the scale from our current window
+--- a/src/core/render_widget_host_view_qt.h
++++ b/src/core/render_widget_host_view_qt.h
+@@ -6,6 +6,7 @@
+ #define RENDER_WIDGET_HOST_VIEW_QT_H
+ 
+ #include "compositor/compositor.h"
++#include "base/time/time.h"
+ #include "delegated_frame_host_client_qt.h"
+ #include "render_widget_host_view_qt_delegate.h"
+ 
+@@ -169,6 +170,8 @@
+     void notifyShown();
+     void notifyHidden();
+     bool updateScreenInfo();
++    // Display pacing: when the Qt Quick window handed a frame to the display, on the steady clock (microseconds).
++    void frameSwapped(qint64 steadyMicros);
+     void handleWheelEvent(QWheelEvent *);
+     void processMotionEvent(const ui::MotionEvent &motionEvent);
+     void resetInputManagerState() { m_imState = 0; }
+@@ -225,6 +228,11 @@
+     std::unique_ptr<ui::Compositor> m_uiCompositor;
+     viz::ParentLocalSurfaceIdAllocator m_dfhLocalSurfaceIdAllocator;
+     viz::ParentLocalSurfaceIdAllocator m_uiCompositorLocalSurfaceIdAllocator;
++    // Display pacing: what the compositor was last told about the display (see updateScreenInfo()).
++    base::TimeTicks m_vsyncTimebase;
++    base::TimeDelta m_vsyncInterval;
++    base::TimeTicks m_vsyncSynced;      // when the clock last followed the compositor's vsync file
++    bool m_vsyncFollowing = false;
+ 
+     // IME
+     uint m_imState = 0;
+--- a/src/core/render_widget_host_view_qt_delegate_client.cpp
++++ b/src/core/render_widget_host_view_qt_delegate_client.cpp
+@@ -208,6 +208,11 @@
+     m_rwhv->notifyHidden();
+ }
+ 
++void RenderWidgetHostViewQtDelegateClient::frameSwapped(qint64 steadyMicros)
++{
++    m_rwhv->frameSwapped(steadyMicros);
++}
++
+ void RenderWidgetHostViewQtDelegateClient::visualPropertiesChanged()
+ {
+     RenderWidgetHostViewQtDelegate *delegate = m_rwhv->delegate();
+@@ -555,9 +560,21 @@
+     // apply this delta to all successive events. This delta is most likely smaller than it
+     // should by calculating it here but this will hopefully cause less than one frame of delay.
+     base::TimeTicks eventTimestamp = base::TimeTicks() + base::Milliseconds(event->timestamp());
+-    if (m_eventsToNowDelta == 0)
+-        m_eventsToNowDelta = (base::TimeTicks::Now() - eventTimestamp).InMicroseconds();
+-    eventTimestamp += base::Microseconds(m_eventsToNowDelta);
++    // QTWEBENGINE_TOUCH_MONOTONIC=1: the compositor stamps touch events with the kernel's time of the touch
++    // (CLOCK_MONOTONIC, the clock of base::TimeTicks; Wayland carries its low 32 bits in milliseconds). Then the
++    // time is used as it is: the delta below would add the delivery delay of the first event to every event,
++    // and scroll resampling needs the real times.
++    static const bool monotonicTouch = qEnvironmentVariableIntValue("QTWEBENGINE_TOUCH_MONOTONIC") > 0;
++    const base::TimeTicks touchNow = base::TimeTicks::Now();
++    const int64_t touchNowMs = touchNow.since_origin().InMilliseconds();
++    const int32_t touchAgeMs = int32_t(uint32_t(touchNowMs) - uint32_t(event->timestamp()));
++    if (monotonicTouch && touchAgeMs > -50 && touchAgeMs < 1000) {
++        eventTimestamp = base::TimeTicks() + base::Milliseconds(touchNowMs - touchAgeMs);
++    } else {
++        if (m_eventsToNowDelta == 0)
++            m_eventsToNowDelta = (touchNow - eventTimestamp).InMicroseconds();
++        eventTimestamp += base::Microseconds(m_eventsToNowDelta);
++    }
+ 
+     auto touchPoints = mapTouchPointIds(event->points());
+     // Make sure that POINTER_DOWN action is delivered before MOVE, and MOVE before POINTER_UP
+--- a/src/core/render_widget_host_view_qt_delegate_client.h
++++ b/src/core/render_widget_host_view_qt_delegate_client.h
+@@ -56,6 +56,7 @@
+     void notifyShown();
+     void notifyHidden();
+     void visualPropertiesChanged();
++    void frameSwapped(qint64 steadyMicros);
+     bool forwardEvent(QEvent *);
+     QVariant inputMethodQuery(Qt::InputMethodQuery query);
+     void closePopup();
+--- a/src/core/render_widget_host_view_qt_delegate_item.cpp
++++ b/src/core/render_widget_host_view_qt_delegate_item.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "render_widget_host_view_qt_delegate_client.h"
+ 
++#include <QtCore/qmetaobject.h>
+ #include <QtCore/qrunnable.h>
+ #include <QtCore/qthread.h>
+ #include <QtGui/qevent.h>
+@@ -14,6 +15,8 @@
+ #include <QtQuick/qsgimagenode.h>
+ #include <rhi/qrhi.h>
+ 
++#include <chrono>
++
+ #if QT_CONFIG(accessibility)
+ #include <QtGui/qaccessible.h>
+ #endif
+@@ -351,6 +354,16 @@
+             m_windowConnections.append(connect(value.window, &QQuickWindow::afterFrameEnd, this,
+                                                &RenderWidgetHostViewQtDelegateItem::onAfterFrameEnd,
+                                                Qt::DirectConnection));
++            // Display pacing: note on the render thread when a frame was handed to the display, and pass it to
++            // the view on the UI thread (RenderWidgetHostViewQt::frameSwapped).
++            m_windowConnections.append(connect(value.window, &QQuickWindow::frameSwapped, this, [this]() {
++                const qint64 steadyMicros = std::chrono::duration_cast<std::chrono::microseconds>(
++                        std::chrono::steady_clock::now().time_since_epoch()).count();
++                QMetaObject::invokeMethod(this, [this, steadyMicros]() {
++                    if (m_client)
++                        m_client->frameSwapped(steadyMicros);
++                }, Qt::QueuedConnection);
++            }, Qt::DirectConnection));
+             m_windowConnections.append(connect(value.window, SIGNAL(xChanged(int)), SLOT(onWindowPosChanged())));
+             m_windowConnections.append(
+                     connect(value.window, SIGNAL(yChanged(int)), SLOT(onWindowPosChanged())));

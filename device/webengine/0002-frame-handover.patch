@@ -1,0 +1,204 @@
+--- a/src/core/compositor/native_skia_output_device.cpp
++++ b/src/core/compositor/native_skia_output_device.cpp
+@@ -6,6 +6,10 @@
+ 
+ #include "type_conversion.h"
+ 
++#include "base/trace_event/trace_event.h"
++
++#include <QtCore/qtenvironmentvariables.h>
++
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/service/display_embedder/skia_output_surface_dependency.h"
+@@ -50,6 +54,49 @@
+     return fence.is_null() ? nullptr : std::make_unique<gfx::GpuFence>(std::move(fence));
+ }
+ 
++// Frame hand-over. Chromium draws a frame (Present), the Qt Quick window takes it at its next scene graph
++// synchronisation (swapFrame), and only then Chromium is told that the swap is done. Until then it does not draw
++// the next frame. The Qt Quick window in turn waits for its compositor, which waits for the display: three stages,
++// each one display period long, with no slack. When one of them is late by a millisecond, the acknowledgement
++// slips by a whole period and Chromium drops a frame of the page (a scroll then jumps two steps in one frame).
++//   QTWEBENGINE_SWAP_ACK=early      acknowledge the swap in Present. Chromium then draws by its own frame clock;
++//                                   the drawn frame waits in the middle buffer, and a newer one replaces it if the
++//                                   window has not taken it yet. Meant for a frame clock that follows the display
++//                                   (QTWEBENGINE_VSYNC_FILE), otherwise Chromium draws frames nobody shows.
++//   QTWEBENGINE_SKIP_FENCE_WAIT=1   do not block the render thread of the window until the GPU has finished
++//                                   Chromium's frame; rely on the implicit synchronisation of dma-buf (the kernel
++//                                   orders the reads after the writes). Only for drivers that have it.
++//   QTWEBENGINE_SWAP_ACK=queue      like early, but drawn frames wait in a queue (QTWEBENGINE_SWAP_QUEUE frames,
++//                                   1 to 3, default 2) and the window takes one of them at each of its frames.
++//                                   A frame that is late by less than a display period, on either side, then
++//                                   costs nothing: the queue gets shorter or longer by one. Only when the queue
++//                                   is full the oldest waiting frame is dropped. The price is latency: one or
++//                                   two display periods.
++// All are off by default. The trace events below ("viz" category) show the hand-over in a Chromium trace.
++int swapQueueDepth()
++{
++    static const int depth = [] {
++        if (qgetenv("QTWEBENGINE_SWAP_ACK") != "queue")
++            return 0;
++        bool ok = false;
++        const int n = qEnvironmentVariableIntValue("QTWEBENGINE_SWAP_QUEUE", &ok);
++        return ok ? qBound(1, n, 3) : 2;
++    }();
++    return depth;
++}
++
++bool ackSwapEarly()
++{
++    static const bool early = qgetenv("QTWEBENGINE_SWAP_ACK") == "early" || swapQueueDepth() > 0;
++    return early;
++}
++
++bool skipFenceWait()
++{
++    static const bool skip = qEnvironmentVariableIntValue("QTWEBENGINE_SKIP_FENCE_WAIT") > 0;
++    return skip;
++}
++
+ } // namespace
+ 
+ NativeSkiaOutputDevice::NativeSkiaOutputDevice(
+@@ -119,16 +166,40 @@
+                                      viz::OutputSurfaceFrame frame)
+ {
+     DCHECK(m_backBuffer);
++    TRACE_EVENT0("viz", "NativeSkiaOutputDevice::Present");
+ 
+     StartSwapBuffers(std::move(feedback));
+     m_frame = std::move(frame);
+-    {
++    bool replaced = false;
++    if (const int depth = swapQueueDepth()) {
+         QMutexLocker locker(&m_mutex);
+         m_backBuffer->createFence();
+         m_gpuTaskRunner = base::SingleThreadTaskRunner::GetCurrentDefault();
++        if (int(m_queue.size()) >= depth) {
++            // The window is behind by a whole queue: drop the oldest waiting frame. It was never shown.
++            replaced = true;
++            m_free.push_back(std::move(m_queue.front()));
++            m_queue.pop_front();
++        }
++        m_queue.push_back(std::move(m_backBuffer));
++        m_readyToUpdate = true;
++    } else {
++        QMutexLocker locker(&m_mutex);
++        m_backBuffer->createFence();
++        m_gpuTaskRunner = base::SingleThreadTaskRunner::GetCurrentDefault();
++        replaced = m_readyToUpdate;
+         std::swap(m_middleBuffer, m_backBuffer);
+         m_readyToUpdate = true;
+     }
++    if (ackSwapEarly()) {
++        // The frame waits in the middle buffer. The buffer that is the back buffer now is free: it is the frame
++        // the window showed before the current one, or a frame it never took (then that frame is lost here).
++        if (replaced)
++            TRACE_EVENT_INSTANT0("viz", "NativeSkiaOutputDevice::FrameReplaced", TRACE_EVENT_SCOPE_THREAD);
++        FinishSwapBuffers(gfx::SwapCompletionResult(gfx::SwapResult::SWAP_ACK),
++                          gfx::Size(m_shape.imageInfo.width(), m_shape.imageInfo.height()),
++                          std::move(m_frame));
++    }
+     readyToSwap();
+ }
+ 
+@@ -144,6 +215,12 @@
+ {
+     {
+         QMutexLocker locker(&m_mutex);
++        // Queue mode: the back buffer went into the queue; take one the window has finished with.
++        while (!m_backBuffer && !m_free.empty()) {
++            if (m_free.front()->shape() == m_shape)
++                m_backBuffer = std::move(m_free.front());
++            m_free.pop_front();
++        }
+         if (!m_backBuffer || m_backBuffer->shape() != m_shape) {
+             m_backBuffer = std::make_unique<Buffer>(this);
+             if (!m_backBuffer->initialize())
+@@ -166,11 +243,39 @@
+ void NativeSkiaOutputDevice::swapFrame()
+ {
+     QMutexLocker locker(&m_mutex);
++    if (swapQueueDepth()) {
++        if (m_queue.empty())
++            return;
++        TRACE_EVENT_INSTANT1("viz", "NativeSkiaOutputDevice::swapFrame", TRACE_EVENT_SCOPE_THREAD,
++                             "waiting", int(m_queue.size()));
++        std::unique_ptr<Buffer> shown = std::move(m_frontBuffer);
++        m_frontBuffer = std::move(m_queue.front());
++        m_queue.pop_front();
++        if (shown) {
++            if (m_readyWithTexture)
++                shown->endPresent();
++            shown->freeTexture();
++            m_free.push_back(std::move(shown));
++        }
++        m_readyWithTexture = true;
++        m_frontBuffer->beginPresent();
++        m_readyToUpdate = !m_queue.empty();
++        // More frames wait: the window has to draw again at its next frame, and nothing else will ask it to.
++        if (m_readyToUpdate && m_gpuTaskRunner) {
++            m_gpuTaskRunner->PostTask(FROM_HERE,
++                                      base::BindOnce(&NativeSkiaOutputDevice::readyToSwap,
++                                                     base::Unretained(this)));
++        }
++        return;
++    }
+     if (m_readyToUpdate) {
++        TRACE_EVENT_INSTANT0("viz", "NativeSkiaOutputDevice::swapFrame", TRACE_EVENT_SCOPE_THREAD);
+         std::swap(m_frontBuffer, m_middleBuffer);
+-        m_gpuTaskRunner->PostTask(FROM_HERE,
+-                                  base::BindOnce(&NativeSkiaOutputDevice::SwapBuffersFinished,
+-                                                 base::Unretained(this)));
++        if (!ackSwapEarly()) {
++            m_gpuTaskRunner->PostTask(FROM_HERE,
++                                      base::BindOnce(&NativeSkiaOutputDevice::SwapBuffersFinished,
++                                                     base::Unretained(this)));
++        }
+         m_readyToUpdate = false;
+         if (m_frontBuffer) {
+             m_readyWithTexture = true;
+@@ -184,8 +289,10 @@
+ 
+ void NativeSkiaOutputDevice::waitForTexture()
+ {
+-    if (m_readyWithTexture)
++    if (m_readyWithTexture) {
++        TRACE_EVENT0("viz", "NativeSkiaOutputDevice::waitForTexture");
+         m_frontBuffer->consumeFence();
++    }
+ }
+ 
+ void NativeSkiaOutputDevice::releaseTexture()
+@@ -516,7 +623,8 @@
+ void NativeSkiaOutputDevice::Buffer::consumeFence()
+ {
+     if (m_acquireFence) {
+-        m_acquireFence->Wait();
++        if (!skipFenceWait())
++            m_acquireFence->Wait();
+         m_acquireFence.reset();
+     }
+ #if BUILDFLAG(ENABLE_VULKAN)
+--- a/src/core/compositor/native_skia_output_device.h
++++ b/src/core/compositor/native_skia_output_device.h
+@@ -14,6 +14,8 @@
+ 
+ #include <QMutex>
+ 
++#include <deque>
++
+ #if defined(Q_OS_WIN)
+ #include "ui/gl/dc_layer_overlay_image.h"
+ #endif
+@@ -173,6 +175,9 @@
+     Shape m_shape;
+     std::unique_ptr<Buffer> m_middleBuffer;
+     std::unique_ptr<Buffer> m_backBuffer;
++    // QTWEBENGINE_SWAP_ACK=queue: drawn frames the window has not taken yet, and buffers free for drawing.
++    std::deque<std::unique_ptr<Buffer>> m_queue;
++    std::deque<std::unique_ptr<Buffer>> m_free;
+     viz::OutputSurfaceFrame m_frame;
+     bool m_readyToUpdate = false;
+     scoped_refptr<base::SingleThreadTaskRunner> m_gpuTaskRunner;

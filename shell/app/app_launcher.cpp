@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <QProcess>
+#include <QSettings>
 #include <QTimer>
 #include <QWaylandCompositor>
 #include <QWaylandClient>
@@ -36,8 +37,11 @@ AppLauncher::AppLauncher(const QString &waylandSocket, double density)
     m_env.insert("QT_SCALE_FACTOR", QString::number(density));
     m_env.insert("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough");
     m_env.insert("QT_IM_MODULE", "naomi");
-    for (const char *name : {"QT_QPA_EGLFS_INTEGRATION", "QT_PLUGIN_PATH", "NAOMI_TRACE",
-                             "NAOMI_FRAMESTATS", "NAOMI_QML"})
+    // QT_WAYLAND_CLIENT_BUFFER_INTEGRATION — для композитора оболочки (какие буферы он принимает); программа
+    // читала его как свой способ слать кадры, не находила такого и не создавала контекст OpenGL — браузер падал
+    // (2 декабря 2026). Остальные QT_QPA_EGLFS_* — тоже про экран оболочки
+    for (const char *name : {"QT_QPA_EGLFS_INTEGRATION", "QT_QPA_EGLFS_KMS_ATOMIC", "QT_WAYLAND_CLIENT_BUFFER_INTEGRATION",
+                             "QT_PLUGIN_PATH", "NAOMI_TRACE", "NAOMI_FRAMESTATS", "NAOMI_QML"})
         m_env.remove(name);
 
     // Подгруппа программ стола — внутри своей группы (cgroup v2: строка «0::/путь»); писать в неё можно, только если
@@ -246,6 +250,17 @@ qint64 AppLauncher::run(const QString &app, const QString &program, double scale
     if (scale > 0) {
         env.insert("QT_SCALE_FACTOR", QString::number(scale));
         env.insert("NAOMI_DESK_APP", app);   // метка программы стола — и её потомкам (deskApp)
+    }
+    {
+        QSettings display(QDir::homePath() + "/.config/naomi/display.ini", QSettings::IniFormat);
+        double hz = m_refresh ? m_refresh() : 0;
+        const double saved = display.value("refreshHz").toDouble();
+        if (hz > 0 && qAbs(hz - saved) > 0.002)
+            display.setValue("refreshHz", QString::number(hz, 'f', 4));
+        else if (hz <= 0)
+            hz = saved;
+        if (hz > 10)
+            env.insert("NAOMI_REFRESH_HZ", QString::number(hz, 'f', 4));
     }
     proc->setProcessEnvironment(env);
     proc->setProcessChannelMode(QProcess::ForwardedChannels);   // вывод — в журнал оболочки

@@ -36,6 +36,7 @@ class QWindow;
 class Power : public QObject
 {
     Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.naomi.Shell.Power")
     Q_PROPERTY(bool displayOn READ displayOn NOTIFY displayOnChanged)   // включён (не AOD и не выключен)
     Q_PROPERTY(bool dozing READ dozing NOTIFY dozingChanged)            // AOD на экране или переход к нему
     Q_PROPERTY(qreal aodAmount READ aodAmount NOTIFY aodAmountChanged)  // 0 — экран, 1 — AOD; между — переход
@@ -53,7 +54,10 @@ public:
     Power();
     ~Power() override;
     void attach(QWindow *window);   // кнопки и касания окна оболочки — после загрузки QML
-    void activity() { userActivity(); }   // ввод мимо окна (клавиши трансляции): гасить экран — заново
+    void activity() { userActivity(); }
+    // Сессионная шина, org.naomi.Shell /power: открытая программа сообщает «на экран смотрят» (браузер — пока идёт
+    // видео, раз в 10 с), и отсчёт до гашения начинается заново. Погашенный экран это не включает
+    Q_SCRIPTABLE Q_SLOT void Activity() { userActivity(); }   // ввод мимо окна (клавиши трансляции): гасить экран — заново
 
     enum class Screen { Off, On, Aod };
 

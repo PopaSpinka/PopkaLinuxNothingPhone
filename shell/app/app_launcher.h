@@ -12,6 +12,8 @@
 
 #include <QHash>
 #include <QObject>
+
+#include <functional>
 #include <QProcessEnvironment>
 #include <QSet>
 #include <QStringList>
@@ -29,6 +31,9 @@ public:
     void closeAll();
 
     void setCompositor(QWaylandCompositor *compositor) { m_compositor = compositor; }
+    // Настоящая частота экрана — программам в NAOMI_REFRESH_HZ (браузеру: docs/SMOOTH.md, раздел 8). Пока оболочка
+    // её не намерила (только что запустилась) — прошлая, из ~/.config/naomi/display.ini
+    void setRefreshSource(std::function<double()> source) { m_refresh = std::move(source); }
 
     // pid или -1. scale — плотность, в которой программа рисует: 0 — экрана телефона (2,75), у программ стола — 1,5
     // args — аргументы программы («Игры»: какая игра и чем её запускать — docs/GAMES.md)
@@ -80,6 +85,7 @@ private:
     QWaylandCompositor *m_compositor = nullptr;
     QString m_appsDir;
     QProcessEnvironment m_env;
+    std::function<double()> m_refresh;
     QHash<qint64, QProcess *> m_running;
     QHash<qint64, QString> m_desk;   // pid программ стола → имя
     QByteArray m_deskGroup;   // каталог подгруппы программ стола в /sys/fs/cgroup; пусто — заморозки нет

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# «Чёрный ящик»: запись, пока листает сам человек, и разбор замираний (docs/DIAG.md, «Запись под рукой»).
+# Запуск: tools/phone hand [адрес страницы] [секунд]. Открывает страницу в браузере, по слову «ЛИСТАЙТЕ» ждёт,
+# пока человек листает (по умолчанию 30 с), потом печатает замирания картинки посреди движения: когда, сколько,
+# был ли палец на экране и какой поток движка в этот миг был занят. Нужен, когда робот (naomi-eye) жалобу не
+# повторяет. Замирания ровно через равные промежутки — признак таймера (docs/SMOOTH.md, раздел 16).
+# Замирание «палец на экране, шаг до — заметный, потом стоит» — палец поймал летящую страницу: это не поломка.
+import bisect, json, os, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUN = f'/run/user/{os.getuid()}'
+os.environ['XDG_RUNTIME_DIR'] = RUN
+INI = os.path.expanduser('~/.config/naomi/browser.ini')
+TRACE, SHIFT, TOUCH = '/tmp/naomi-hand-trace.json', '/tmp/naomi-shift.txt', '/tmp/naomi-touch.txt'
+
+def sh(cmd):
+    subprocess.run(cmd, shell=True)
+
+def wake():   # экран погас — нажать питание
+    try: lit = int(open(next(iter(__import__('glob').glob('/sys/class/backlight/*/actual_brightness')))).read())
+    except Exception: lit = 1
+    if not lit:
+        sh(f'python3 {HERE}/naomi-tap key power'); time.sleep(2)
+
+def last_url(new=None):
+    lines = open(INI).read().split('\n')
+    old = next((l[8:] for l in lines if l.startswith('lastUrl=')), '')
+    if new is not None:
+        open(INI, 'w').write('\n'.join('lastUrl=' + new if l.startswith('lastUrl=') else l for l in lines))
+    return old
+
+def record(url, seconds):
+    back = last_url(url)
+    open(f'{RUN}/naomi-webdebug', 'w').close()   # браузер при старте откроет порт для записи движка
+    sh('pkill -TERM -x naomi-web; systemctl --user restart naomi-shell'); time.sleep(5); wake()
+    sh(f'python3 {HERE}/naomi-tap 300 2035'); time.sleep(12); wake()   # значок браузера на рабочем столе
+    os.remove(f'{RUN}/naomi-webdebug')
+    for f in (SHIFT, '/tmp/naomi-frames.txt'):
+        if os.path.exists(f): os.remove(f)
+    trace = subprocess.Popen(['python3', f'{HERE}/naomi-webtrace', str(seconds + 3), TRACE,
+                              'benchmark,cc,viz,gpu,input,latencyInfo,toplevel'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    open('/tmp/naomi-probe-col', 'w').close()
+    print(f'\n  >>> ЛИСТАЙТЕ! {seconds} секунд <<<\n', flush=True)
+    for left in range(seconds - 5, 0, -5):
+        time.sleep(5); print(f'  осталось {left} с', flush=True)
+    time.sleep(5)
+    print('  >>> СТОП. Идёт разбор (секунд 20)… <<<', flush=True)
+    os.remove('/tmp/naomi-probe-col'); time.sleep(0.5)
+    open('/tmp/naomi-frames.req', 'w').close(); time.sleep(3)
+    trace.wait()
+    last_url(back)
+
+def analyse():
+    if not os.path.exists(SHIFT):
+        sys.exit('движения не было: кадры не записаны (страницу никто не листал или браузер не открылся)')
+    R = [(int(t) / 1e3, int(s)) for t, s, _ in (l.split() for l in open(SHIFT))]   # мкс, сдвиг в строках
+    F, i = [], 0
+    while i < len(R):
+        gap = R[i][0] - R[i-1][0] if i else 0
+        if R[i][1] == 0:      # картинка стоит: считается, если до и после неё было движение
+            j = i
+            while j < len(R) and R[j][1] == 0: j += 1
+            before = max((abs(R[k][1]) for k in range(max(0, i - 3), i)), default=0)
+            after = max((abs(R[k][1]) for k in range(j, min(len(R), j + 3))), default=0)
+            dur = R[j-1][0] - R[i-1][0] if i else 0
+            if before >= 25 and after >= 25 and 15000 <= dur < 400000:
+                F.append((R[i-1][0], dur, f'стоит {j - i} кадр.', before, after))
+            i = j
+            continue
+        if gap > 21000 and abs(R[i][1]) >= 25:
+            F.append((R[i-1][0], gap, 'кадр не вышел', abs(R[i-1][1]), abs(R[i][1])))
+        i += 1
+    try: T = sorted(int(b) / 1e3 for a, b in (l.split() for l in open(TOUCH)))
+    except Exception: T = []
+    def finger(t, d):
+        k = bisect.bisect_left(T, t - 20000)
+        return 'палец на экране' if k < len(T) and T[k] < t + d + 20000 else 'палец отпущен'
+    try:
+        ev = json.load(open(TRACE))
+    except Exception:
+        ev = []
+        print('записи движка нет — только замирания по кадрам')
+    names = {(e['pid'], e['tid']): e['args']['name'] for e in ev if e.get('ph') == 'M' and e.get('name') == 'thread_name'}
+    X = sorted((e for e in ev if e.get('ph') == 'X' and e.get('dur', 0) >= 4000), key=lambda e: e['ts'])
+    t0, t1 = (X[0]['ts'], max(e['ts'] for e in X)) if X else (0, 0)
+    print(f'замираний: {len(F)}, всего {sum(f[1] for f in F) / 1000:.0f} мс; запись {(R[-1][0] - R[0][0]) / 1e6:.1f} с')
+    for t, dur, what, b, a in sorted(F, key=lambda f: -f[1])[:16]:
+        print(f'{t / 1e6:.3f}  {dur / 1000:3.0f} мс  {what}  (шаг до {b}, после {a})  {finger(t, dur)}')
+        seen = {}
+        for e in X:
+            if t0 < t < t1 and e['ts'] < t + dur and e['ts'] + e['dur'] > t - 12000:
+                k = names.get((e['pid'], e['tid']), '?')
+                if k not in seen or e['dur'] > seen[k][0]:
+                    seen[k] = (e['dur'], e['name'], e['ts'] - t)
+        for k, (d, n, off) in sorted(seen.items(), key=lambda x: -x[1][0])[:5]:
+            print(f'      {k:26} {d / 1000:3.0f} мс  {n[:50]}  (начало {off / 1000:+.0f} мс)')
+
+def main():
+    args = sys.argv[1:]
+    url = next((a for a in args if '://' in a), 'https://4pda.to/')
+    seconds = next((int(a) for a in args if a.isdigit()), 30)
+    if 'разбор' not in args:
+        record(url, max(10, seconds))
+    analyse()
+
+main()

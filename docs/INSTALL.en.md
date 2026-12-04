@@ -165,7 +165,7 @@ Packages for building the shell:
 sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
   qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
   qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils
+  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils qt6-qtwebengine-dev
 ```
 
 Access to the screen and touch without root, and services that keep running after SSH closes:
@@ -240,6 +240,19 @@ tools/phone run
 
 Check with `tools/libcamera status`. To build it yourself: `tools/libcamera build` (a few minutes). Details are in
 [CAMERA.md](CAMERA.md) (Russian). Not tested on a second phone.
+
+**Browser engine at 120 Hz.** The browser runs on the system's Qt WebEngine, but smooth scrolling needs our build
+of it (frames in step with the display, images prepared by the GPU). Two packages are attached to the release
+(`qt6-qtwebengine-…-r111.apk` and `qt6-qtwebengine-dev-…`). Put them into `images/webengine/`, then:
+
+```bash
+tools/webengine install
+```
+
+It asks for the phone's sudo password and pins the version, so a system update will not replace it. Check with
+`tools/webengine status`; go back to the system's engine with `tools/webengine restore`. Building it yourself
+takes hours (`tools/webengine build`). A system update that brings a new Qt needs a rebuild. Details are in
+[WEB.md](WEB.md) and [SMOOTH.md](SMOOTH.md) (Russian). Not tested on a second phone.
 
 ## Pitfalls
 

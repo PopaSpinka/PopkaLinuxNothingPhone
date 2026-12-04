@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# Разбор пропусков кадров по звеньям (docs/SMOOTH.md, раздел 7). Запуск: tools/phone frames [секунд] [свайпы]
+# Экран должен гореть, на нём — то, что меряем (страница браузера и т. п.). Со словом «свайпы» сам листает
+# страницу четырьмя свайпами. Нужен NAOMI_FRAMESTATS=1 у оболочки (стоит в naomi-shell.service).
+# Три записи оболочки, все по часам CLOCK_MONOTONIC:
+#   /tmp/naomi-commits.txt — когда программа отдала оболочке кадр (frame_meter.cpp)
+#   /tmp/naomi-stages.txt  — этапы кадра оболочки: сверка, отрисовка, вывод (frame_meter.cpp)
+#   /tmp/naomi-kms.txt     — когда кадр отдан ядру и когда экран его принял (shell/kmsflip/kmsflip.c)
+import bisect, os, subprocess, sys, time
+
+FILES = {'frames': '/tmp/naomi-frames', 'kms': '/tmp/naomi-kms'}
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+def ask():
+    for base in FILES.values():
+        for ext in ('.txt',):
+            try: os.remove(base + ext)
+            except FileNotFoundError: pass
+    for f in ('/tmp/naomi-commits.txt', '/tmp/naomi-stages.txt'):
+        try: os.remove(f)
+        except FileNotFoundError: pass
+    for base in FILES.values():
+        open(base + '.req', 'w').close()
+    for _ in range(40):
+        time.sleep(0.1)
+        if not any(os.path.exists(b + '.req') for b in FILES.values()):
+            break
+    for base in FILES.values():       # запись ядру пишется только пока идут кадры — просьба могла остаться
+        try: os.remove(base + '.req')
+        except FileNotFoundError: pass
+
+def ms(path, cols=1):
+    try:
+        rows = [l.split() for l in open(path) if l.strip()]
+    except FileNotFoundError:
+        return []
+    return rows
+
+def gaps(a):
+    return [a[i] - a[i-1] for i in range(1, len(a))]
+
+def spread(name, v):
+    v = sorted(v)
+    if v:
+        print(f'    {name}: обычно {v[len(v)//2]:.2f}, 9 из 10 не дольше {v[int(len(v)*.9)]:.2f}, самое долгое {v[-1]:.2f} мс')
+
+def main():
+    args = sys.argv[1:]
+    swipes = 'свайпы' in args
+    nums = [a for a in args if a.replace('.', '').isdigit()]
+    secs = float(nums[0]) if nums else 8.0
+    hand = None
+    if swipes:
+        tap = os.path.join(HERE, 'naomi-tap')
+        hand = subprocess.Popen(['sh', '-c', f'for i in 1 2; do python3 {tap} 540 1800 540 700 120; sleep 1.9; '
+                                             f'python3 {tap} 540 700 540 1800 120; sleep 1.9; done'])
+    time.sleep(secs)
+    ask()
+    if hand:
+        hand.wait()
+    lines = open('/tmp/naomi-frames.txt').read().split()
+    period = int(lines[1]) / 1e6
+    P = [int(v) / 1e6 for v in lines[2:]]
+    if len(P) < 10:
+        sys.exit('кадров нет: экран погашен или на нём ничего не движется')
+    end = P[-1]
+    P = [t for t in P if t >= end - secs * 1000]
+    C = [int(r[0]) / 1e6 for r in ms('/tmp/naomi-commits.txt')]
+    C = [t for t in C if t >= end - secs * 1000]
+    ST = [[int(v) / 1e6 for v in r] for r in ms('/tmp/naomi-stages.txt')]
+    ST = [s for s in ST if s[-1] >= end - secs * 1000]
+
+    def late(a):   # пропуск — пауза от 1,5 до 6 периодов; длиннее — покой
+        return [g for g in gaps(a) if 1.5 * period < g < 6 * period]
+    moving = sum(g for g in gaps(P) if g < 6 * period) / 1000
+    print(f'за {secs:.0f} с движение шло {moving:.1f} с; период экрана {period:.2f} мс')
+    print(f'оболочка вывела кадров: {len(P)}, пропусков {len(late(P))}')
+    if C:
+        print(f'программа отдала кадров: {len(C)}, пропусков {len(late(C))}')
+    # чей пропуск: был ли у оболочки к этому сроку новый кадр программы
+    if C:
+        mine = theirs = 0
+        for i in range(1, len(P)):
+            if not (1.5 * period < P[i] - P[i-1] < 6 * period):
+                continue
+            cs = [c for c in C if P[i-1] - period <= c <= P[i]]
+            if len(cs) > 1 and max(gaps(cs)) <= 1.5 * period: mine += 1
+            else: theirs += 1
+        print(f'из пропусков вывода: программа не отдала кадр к сроку — {theirs}; программа отдала, а кадр опоздал '
+              f'на экран — {mine}')
+    # этапы кадра оболочки
+    if len(ST) > 2:
+        good, bad = [], []
+        for i in range(1, len(ST)):
+            g = ST[i][-1] - ST[i-1][-1]
+            if g < 1.5 * period: good.append((ST[i-1][-1], ST[i]))
+            elif g < 6 * period: bad.append((ST[i-1][-1], ST[i]))
+        for name, rows in (('кадры оболочки в срок', good), ('кадры оболочки с пропуском', bad)):
+            print(f'  {name}: {len(rows)}')
+            spread('ждала начала (после прошлого вывода)', [r[1][0] - r[0] for r in rows])
+            spread('сверка сцены', [r[1][1] - r[1][0] for r in rows])
+            spread('отрисовка', [r[1][3] - r[1][2] for r in rows])
+            spread('от конца отрисовки до вывода', [r[1][-1] - r[1][3] for r in rows])
+    # передача кадра экрану
+    K = [(r[0], int(r[1]) / 1e6, int(r[2]) / 1e6, int(r[3]), int(r[4])) for r in ms('/tmp/naomi-kms.txt')]
+    K = [r for r in K if r[1] >= end - secs * 1000]
+    F = [r for r in K if r[0] == 'F']
+    Cm = [r for r in K if r[0] == 'C']
+    if len(F) > 10:
+        jumps = {}
+        for i in range(1, len(F)):
+            j = F[i][3] - F[i-1][3]
+            if 0 < F[i][1] - F[i-1][1] < 6 * period:
+                jumps[j] = jumps.get(j, 0) + 1
+        skipped = sum(n for j, n in jumps.items() if j > 1)
+        print(f'экран: кадров принято {len(F)}, из них с пропуском обновления — {skipped}; отказов ядра '
+              f'{sum(1 for c in Cm if c[4])}')
+        waits = 'ждёт экран' if Cm and not (Cm[-1][3] & 0x200) else 'не ждёт (как у Qt)'
+        spread(f'вызов передачи кадра ядру ({waits})', [c[2] - c[1] for c in Cm])
+    else:
+        print('экран: записи нет (прослойка kmsflip не подключена или кадры не шли)')
+
+main()

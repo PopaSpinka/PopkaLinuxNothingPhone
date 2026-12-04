@@ -3,6 +3,14 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QDir>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QCoreApplication>
+#include <QPointer>
+#include <QSettings>
+#include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 // Профиль страниц в QML — QQuickWebEngineProfile; его заголовка в среде сборки нет (как и всего пакета -dev,
@@ -15,7 +23,7 @@ public:
 
 namespace {
 
-// типы запросов — как в EasyList (имена — те, что пишет tools/naomi web-filters)
+// типы запросов — как в EasyList (имена — те, что пишет оболочка: shell/app/web_settings.cpp)
 enum : quint32 {
     Script = 1, Image = 2, Css = 4, Xhr = 8, Frame = 16, Media = 32, Font = 64, Object = 128, Ping = 256,
     WebSocket = 512, Other = 1024
@@ -60,31 +68,90 @@ QString siteOf(const QUrl &url)
 
 } // namespace
 
-WebFilter::WebFilter(const QString &path, QObject *parent)
+WebFilter::WebFilter(const QString &listPath, const QString &flagPath, QObject *parent)
     : QWebEngineUrlRequestInterceptor(parent)
+    , m_listPath(listPath)
+    , m_flagPath(flagPath)
 {
-    QElapsedTimer t;
-    t.start();
-    if (load(path))
-        qInfo("web: реклама и слежка — %lld доменов, исключений %lld (%lld мс)", qlonglong(m_block.size()),
-              qlonglong(m_allow.size() + m_sites.size()), qlonglong(t.elapsed()));
-    else
-        qInfo("web: реклама и слежка — списка нет (%s, tools/naomi web-filters), не блокируется ничего",
-              qPrintable(path));
+    // Первое чтение — не сразу, а когда заработает цикл событий, то есть после запуска движка. При запуске движок
+    // раздваивает процесс (fork) для своих помощников; если в этот миг наш фоновый поток читает список и держит
+    // замок памяти, копия процесса получает замок запертым навсегда и браузер висит на заставке (docs/WEB.md).
+    QTimer::singleShot(0, this, &WebFilter::reload);
+    // Оба файла пишутся заменой (новый поверх старого), слежка за самим файлом после этого слепнет — следим за
+    // папками. Перемены приходят пачкой: перечитываем один раз, когда стихнет.
+    auto *settle = new QTimer(this);
+    settle->setSingleShot(true);
+    settle->setInterval(300);
+    connect(settle, &QTimer::timeout, this, &WebFilter::reload);
+    auto *watch = new QFileSystemWatcher(this);
+    for (const QString &path : {listPath, flagPath}) {
+        const QString dir = QFileInfo(path).absolutePath();
+        QDir().mkpath(dir);
+        watch->addPath(dir);
+    }
+    connect(watch, &QFileSystemWatcher::directoryChanged, settle, qOverload<>(&QTimer::start));
 }
 
-bool WebFilter::load(const QString &path)
+void WebFilter::reload()
 {
+    const bool on = QSettings(m_flagPath, QSettings::IniFormat).value("shield/on", false).toBool();
+    const QDateTime stamp = QFileInfo(m_listPath).lastModified();
+    if (on == m_on && (!on || stamp == m_listStamp))
+        return;   // папка профиля меняется постоянно (куки, история) — наши файлы те же
+    m_on = on;
+    if (!on) {
+        if (!m_block.isEmpty())
+            qInfo("web: реклама и слежка — выключено в настройках");
+        m_block.clear();
+        m_allow.clear();
+        m_sites.clear();
+        m_listStamp = {};
+        ++m_loads;
+        return;
+    }
+    // Список — сто тысяч строк, разбор — около секунды: в стороне от потока интерфейса, чтобы браузер открывался
+    // сразу (docs/SMOOTH.md, правило). Пока читается, действует прежний список (на старте — никакого).
+    m_listStamp = stamp;
+    const int load = ++m_loads;
+    const QString path = m_listPath;
+    QPointer<WebFilter> self(this);
+    QThread *worker = QThread::create([self, load, path] {
+        QElapsedTimer t;
+        t.start();
+        Lists lists = WebFilter::load(path);
+        const qint64 ms = t.elapsed();
+        QMetaObject::invokeMethod(qApp, [self, load, lists = std::move(lists), ms, path]() mutable {
+            if (!self || load != self->m_loads || !self->m_on)
+                return;
+            self->m_block = std::move(lists.block);
+            self->m_allow = std::move(lists.allow);
+            self->m_sites = std::move(lists.sites);
+            if (lists.ok)
+                qInfo("web: реклама и слежка — %lld доменов, исключений %lld (%lld мс, в фоне)",
+                      qlonglong(self->m_block.size()), qlonglong(self->m_allow.size() + self->m_sites.size()),
+                      qlonglong(ms));
+            else
+                qInfo("web: реклама и слежка — включено, списка ещё нет (%s): не блокируется ничего",
+                      qPrintable(path));
+        }, Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start(QThread::LowPriority);
+}
+
+WebFilter::Lists WebFilter::load(const QString &path)
+{
+    Lists out;
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return false;
+        return out;
     while (!f.atEnd()) {
         const QString line = QString::fromUtf8(f.readLine()).trimmed();
         const QStringList w = line.split(' ', Qt::SkipEmptyParts);
         if (w.size() < 2 || line.startsWith('#'))
             continue;
         if (w[0] == "s") {
-            m_sites.insert(w[1]);
+            out.sites.insert(w[1]);
             continue;
         }
         Rule r;
@@ -97,9 +164,10 @@ bool WebFilter::load(const QString &path)
             else if (w[i].startsWith("on="))
                 r.on = w[i].mid(3).split(',');
         }
-        (w[0] == "a" ? m_allow : m_block).insert(w[1], r);
+        (w[0] == "a" ? out.allow : out.block).insert(w[1], r);
     }
-    return true;
+    out.ok = true;
+    return out;
 }
 
 const WebFilter::Rule *WebFilter::find(const QHash<QString, Rule> &rules, const QString &host) const

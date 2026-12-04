@@ -190,8 +190,69 @@ SCENARIOS = [
     ('раздел система', lambda: back_gesture(2099)),
 ]
 
+# --- браузер (docs/SMOOTH.md, «Браузер»): `naomi-bench веб` — браузер уже открыт на странице, экран горит ------
+# Оболочка здесь НЕ рисует каждый период (файла /tmp/naomi-spin нет): новый кадр на панели — только когда браузер
+# отдал свой. Поэтому к/с и паузы в этом замере — кадры самого браузера, пока страница едет.
+def web_scroll(speed, dist=1100):
+    t = dist / speed
+    out = []
+    for _ in range(3):
+        out.append(gesture([(540, 1750, 0), (540, 1750 - dist, t)]))
+        time.sleep(1.5)
+        out.append(gesture([(540, 650, 0), (540, 650 + dist, t)]))
+        time.sleep(1.5)
+    return out
+
+def web_drag():   # медленно ведём пальцем 3 с туда и 3 с обратно, не отпуская: страница едет всё время
+    return [gesture([(540, 1800, 0), (540, 600, 3.0), (540, 1800, 6.0)])]
+
+WEB = [
+    ('веб палец 400', web_drag),
+    ('веб свайп 1500', lambda: web_scroll(1500)),
+    ('веб свайп 4000', lambda: web_scroll(4000)),
+    ('веб свайп 9000', lambda: web_scroll(9000)),
+]
+
+def cpu_ticks(names):
+    total = {}
+    for stat in glob.glob('/proc/[0-9]*/stat'):
+        try:
+            text = open(stat).read()
+        except OSError:
+            continue
+        name = text[text.index('(') + 1:text.rindex(')')]
+        if name in names:
+            f = text[text.rindex(')') + 2:].split()
+            total[name] = total.get(name, 0) + int(f[11]) + int(f[12])
+    return total
+
+def main_web():
+    if os.path.exists(SPIN):
+        os.remove(SPIN)
+        time.sleep(0.6)
+    names = ('naomi-web', 'QtWebEngineProc', 'naomi-shell')
+    print(f'{"сценарий":<18}{"фаза":<8}{"кадров":>7}{"к/с":>7}{"p50":>7}{"p99":>7}{"макс":>7}{"пропусков":>10}{"потеряно":>9}')
+    c0, t0 = cpu_ticks(names), time.monotonic()
+    for name, run in WEB:
+        windows = run()
+        time.sleep(1.3)
+        period, ts = frames()
+        pm = period / 1e6
+        drag, coast = analyse(period, ts, [(d, u) for d, u in windows], name)
+        for phase, gaps in (('палец', drag), ('после', coast)):
+            s = stats(gaps, pm)
+            if s:
+                print(f'{name:<18}{phase:<8}{s["n"]:>7}{s["fps"]:>7.1f}{s["p50"]:>7.2f}{s["p99"]:>7.2f}{s["max"]:>7.1f}{s["drops"]:>10}{s["lost"]:>9}')
+    c1, dt = cpu_ticks(names), time.monotonic() - t0
+    print(f'за {dt:.0f} с процессорное время, с: ' + ', '.join(f'{n} {(c1.get(n, 0) - c0.get(n, 0)) / 100:.1f}' for n in names))
+    if '-v' in sys.argv:
+        for name, phase, at, g in LONG:
+            print(f'  пауза {g:6.1f} мс: {name}, {phase}, через {at:7.0f} мс от касания')
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith('-')]
+    if want == ['веб']:
+        return main_web()
     open(SPIN, 'w').close()
     time.sleep(0.6)
     home()

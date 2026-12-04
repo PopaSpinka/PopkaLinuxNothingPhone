@@ -1,8 +1,8 @@
 // «Настройки». Вид выбран владельцем из десяти макетов 1 декабря 2026 (docs/mockups/settings-mockups.html,
 // docs/SETTINGS.md): сверху панель «для вида» (тема «Витрина» — спина телефона со сносками, тема «Кольца» — три
-// кольца), снизу, под большим пальцем, — восемь разделов. Тему и цвет акцента выбирают в разделе «Темы» (Theme.look).
+// кольца), снизу, под большим пальцем, — девять разделов. Тему и цвет акцента выбирают в разделе «Темы» (Theme.look).
 //
-// Три уровня: главная → раздел (section: net, display, sound, themes, desk, battery, system, about) → экран внутри
+// Три уровня: главная → раздел (section: net, display, sound, themes, desk, browser, battery, system, about) → экран внутри
 // «Сети» (sub: wifi, bluetooth) или «Батареи» (sub: protect, health, limits), «Тем» (sub: wall — подгонка обоев). Переходы вбок — Naomi.Ui Axis: secAx между главной и разделом, subAx между «Сетью»
 // и её экраном. «Назад» (back()) — лист Wi-Fi/Bluetooth, потом экран, потом раздел, потом выход из «Настроек»
 // (это решает оболочка). Жест «назад» оболочки ведёт закрытие пальцем: backKind() / backBegin / backMove / backEnd.
@@ -111,6 +111,7 @@ Item {
         { id: "sound", icon: "volume_up", title: Lang.t("Звук", "Sound") },
         { id: "themes", icon: "contrast", title: Lang.t("Темы", "Themes") },
         { id: "desk", icon: "desktop_windows", title: Lang.t("Рабочий стол", "Desktop") },
+        { id: "browser", icon: "language", title: Lang.t("Браузер", "Browser") },
         { id: "battery", icon: "battery_5_bar", title: Lang.t("Батарея", "Battery") },
         { id: "system", icon: "memory", title: Lang.t("Система", "System") },
         { id: "about", icon: "smartphone", title: Lang.t("О телефоне", "About phone") }
@@ -126,6 +127,7 @@ Item {
         case "sound": return naomiPhone.audio.muted ? Lang.t("без звука", "muted") : naomiPhone.audio.volume + "%"
         case "themes": return (rings ? Lang.t("кольца", "rings") : Lang.t("витрина", "showcase")) + (naomiWallpaper.current.toString() !== "" ? Lang.t(" · обои", " · wallpaper") : "")
         case "desk": return !naomiStream.enabled ? Lang.t("выкл", "off") : deskLive.length ? Lang.t("экранов: ", "screens: ") + deskLive.length : Lang.t("ждёт экран", "waiting for a screen")
+        case "browser": return naomiWeb.shield ? Lang.t("без рекламы", "ads blocked") : Lang.t("с рекламой", "ads shown")
         case "battery": return sys.battery.present ? sys.battery.percent + "%" : "…"
         case "system": return naomiPhone.update.state === "reboot" ? Lang.t("перезагрузка", "reboot")
                             : naomiPhone.update.count > 0 ? Lang.t("обновлений: ", "updates: ") + naomiPhone.update.count
@@ -218,7 +220,7 @@ Item {
                 heatText: root.sys.cpuC < 0 ? "…" : Math.round(root.sys.cpuC) + "°"
             }
             Repeater {
-                model: 2
+                model: Math.ceil(root.cats.length / 3)   // плашки по три раздела
                 delegate: Item {
                     id: grp
                     required property int index
@@ -228,14 +230,14 @@ Item {
                         id: card
                         y: 10
                         width: parent.width
-                        height: 4 * 56 + 4
+                        height: 3 * 56 + 4
                         radius: 24
                         color: Theme.surface
                         Column {
                             x: 18; y: 2
                             width: parent.width - 36
                             Repeater {
-                                model: root.cats.slice(grp.index * 4, grp.index * 4 + 4)
+                                model: root.cats.slice(grp.index * 3, grp.index * 3 + 3)
                                 delegate: SetRow {
                                     required property var modelData
                                     required property int index
@@ -283,6 +285,7 @@ Item {
             inUse: root.shown === "desk"
             onBackRequested: root.back()
         }
+        SetBrowserPage { anchors.fill: parent; visible: root.shown === "browser"; onBackRequested: root.back() }
         SetBatteryPage {
             anchors.fill: parent
             visible: root.shown === "battery"

@@ -38,6 +38,7 @@ all on Linux, all connected, all driven by my own agent.**
 | Wi-Fi and Bluetooth (status, lists) | Networking over the USB cable |
 | Wallpaper you move and zoom with your fingers | GPS, NFC (not tested) |
 | Gallery: photo grid you pinch from 3 to 6 per row, full-screen viewer | Video playback |
+| Browser on Chromium (Qt WebEngine): mobile sites, 120 Hz scrolling, downloads, PDF, optional ad blocking, YouTube | Netflix and other DRM video; tabs are basic |
 | Camera: photos with all three cameras (main, ultrawide, front), autofocus on the rear ones | Video, tap to focus, color calibration; focus and exposure of the main camera are unstable |
 | Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
 | System updates from the shell, with rollback | |

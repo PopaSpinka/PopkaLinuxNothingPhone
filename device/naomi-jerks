@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# Причины рывков «под пальцем» (docs/DIAG.md, «Рывок — и кто в этот миг стоял»): сводит замер «глаз» (/tmp/eye.txt,
+# вывод naomi-eye -v) с записью движка за то же время (/tmp/webtrace.json, naomi-webtrace с input,latencyInfo,toplevel).
+tap-ok
+# join.py — по каждому рывку «под пальцем» (глаз) смотрит в запись движка: кто в этот момент стоял
+import json,re,sys,collections,bisect
+J=[]
+for l in open("/tmp/eye.txt"):
+    m=re.match(r"\s+(\d+\.\d+) с\s+(палец|после)\s+(\S+)",l)
+    if m: J.append((float(m[1])*1e6,m[2],m[3]))
+ev=json.load(open("/tmp/webtrace.json"))
+names={(e["pid"],e["tid"]):e["args"]["name"] for e in ev if e.get("ph")=="M" and e.get("name")=="thread_name"}
+def tops(want):
+    out=[]
+    for k,n in names.items():
+        if n!=want: continue
+        l=sorted([e for e in ev if e.get("ph")=="X" and (e["pid"],e["tid"])==k and e.get("dur",0)>0],key=lambda e:(e["ts"],-e["dur"]))
+        end=0
+        for e in l:
+            if e["ts"]>=end:
+                end=e["ts"]+e["dur"]
+                if e["dur"]>=6000:
+                    kids=[x["name"] for x in l if x is not e and x["ts"]>=e["ts"] and x["ts"]+x["dur"]<=end]
+                    out.append((e["ts"],end,kids))
+    return out
+gpu=tops("Chrome_InProcGpuThread"); comp=tops("Compositor"); bmain=tops("CrBrowserMain"); viz=tops("VizCompositorThread"); rmain=tops("CrRendererMain")
+late=[]; op={}
+for e in ev:
+    if e.get("name")=="GenerationToBrowserMain" and e.get("ph") in ("b","e"):
+        k=(e.get("id") or json.dumps(e.get("id2")),e["pid"])
+        if e["ph"]=="b": op[k]=e["ts"]
+        elif k in op:
+            b=op.pop(k)
+            if e["ts"]-b>5000: late.append((b,e["ts"]))
+t0=min(e["ts"] for e in ev if e.get("ph")=="X"); t1=max(e["ts"] for e in ev if e.get("ph")=="X")
+def hit(lst,a,b): return [x for x in lst if x[0]<b and x[1]>a]
+res=collections.Counter(); n=0; ex=collections.defaultdict(list)
+for T,ph,kind in J:
+    if ph!="палец" or not (t0+1e5<T<t1-1e5): continue
+    n+=1; a,b=T-34000,T+2000; why=[]
+    g=hit(gpu,a,b)
+    for x in g:
+        why.append("движок: отрисовка кусков" if any("RenderWorker" in k or "ExecuteDeferred" in k for k in x[2]) else "движок: вывод кадра" if any("FinishPaint" in k or "SwapBuffers" in k for k in x[2]) else "движок: поток видеочипа, прочее")
+    if hit(late,a,b): why.append("касание опоздало в окно браузера (>5 мс)")
+    if hit(comp,a,b): why.append("страница: поток прокрутки занят >6 мс")
+    if hit(viz,a,b): why.append("движок: сборщик кадра занят >6 мс")
+    if hit(bmain,a,b): why.append("окно браузера: главный поток занят >6 мс")
+    if not why: why=["в записи движка ничего — причина вне движка или мельче 6 мс"]
+    if why==["в записи движка ничего — причина вне движка или мельче 6 мс"] and hit(rmain,a,b): why=["только главный поток страницы занят (скрипты, вёрстка)"]
+    for w in set(why): res[w]+=1
+    ex[" + ".join(sorted(set(why)))].append(kind)
+print("рывков под пальцем в записи: %d"%n)
+print("--- сколько рывков совпало с чем (один рывок может совпасть с несколькими):")
+for k,c in res.most_common(): print("  %3d (%2.0f %%)  %s"%(c,100*c/max(1,n),k))
+print("--- сочетания:")
+for k,v in sorted(ex.items(),key=lambda x:-len(x[1]))[:8]: print("  %3d  %s   [%s]"%(len(v),k,", ".join("%s %d"%(a,b) for a,b in collections.Counter(v).most_common())))

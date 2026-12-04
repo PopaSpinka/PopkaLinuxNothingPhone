@@ -16,10 +16,17 @@ ShellCompositor {
 
     WaylandOutput {
         sizeFollowsWindow: true
+        // Экран погашен или в AOD — программам не говорим «кадр показан»: они перестают рисовать и ждут. Иначе
+        // страница браузера двигалась и при тёмном экране (батарея), а оболочка на каждый её кадр пыталась вывести
+        // свой на выключенную панель: «Failed to commit atomic request», и после пробуждения вывод оставался
+        // сломанным — 4–5 к/с до перезапуска (docs/SMOOTH.md, раздел 6)
+        automaticFrameCallback: naomiPower.displayOn
         window: Window {
             visible: true
             color: Theme.canvas
             ShellView { id: shell; anchors.fill: parent }
+            // проба «страница внутри оболочки» (docs/SMOOTH.md, раздел 10): только при NAOMI_WEB_INSIDE=АДРЕС
+            Loader { anchors.fill: parent; active: naomiWebInside !== ""; source: "WebInside.qml" }
         }
     }
 

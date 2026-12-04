@@ -9,6 +9,13 @@
 #   tools/phone pinch X Y R1 R2 [мс] — щипок двумя пальцами вокруг точки
 #   tools/phone key power|volup|voldown — кнопка телефона
 #   tools/phone bench [сценарий] — прогон плавности: касания и счёт кадров
+#   tools/phone frames [секунд] [свайпы] — разбор пропусков кадров по звеньям (экран горит; «свайпы» — листает сам)
+#   tools/phone eye [-v] [бросков] — «что видит глаз»: сдвиг страницы по кадрам, рывки (в браузере — линейка, docs/DIAG.md)
+#   tools/phone ruler   — положить на телефон тестовые страницы и запустить их сервер (линейка для eye)
+#   tools/phone webtrace [секунд] — запись работы движка браузера изнутри; файл — в traces/ (docs/DIAG.md)
+#   tools/phone ktrace [секунд]  — запись работы ядра: кто занимал процессор, кто ждал; файл — в traces/
+#   tools/phone hand [адрес] [секунд] — запись, пока человек листает сам; разбор замираний (docs/DIAG.md)
+#   tools/phone touchrate — сколько раз в секунду тачскрин сообщает о пальце (водить пальцем 5 с)
 #   tools/phone log     — журнал оболочки
 #   tools/phone update-seed — довезти с Mac старые версии пакетов для возврата после обновления (docs/UPDATE.md)
 #   tools/phone ssh     — зайти на телефон
@@ -27,7 +34,7 @@ build)
     # исходные картинки обоев («Темы» → «Обои»); без --delete: то, что положено на телефон руками, остаётся
     "${SSH[@]}" 'mkdir -p ~/.local/share/naomi/wallpapers'
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" assets/wallpapers/ "$PHONE:.local/share/naomi/wallpapers/"
-    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-tap device/naomi-bench "$PHONE:naomi/"
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-tap device/naomi-bench device/naomi-touchrate device/naomi-frames device/naomi-eye device/naomi-webtrace device/naomi-ktrace device/naomi-jerks device/naomi-hand "$PHONE:naomi/"
     # калибровки камер для libcamera (docs/CAMERA.md); оболочка читает их отсюда, root не нужен
     "${SSH[@]}" 'mkdir -p ~/.local/share/naomi/camera'
     rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/camera/ "$PHONE:.local/share/naomi/camera/"
@@ -58,7 +65,9 @@ stop)
 shot)
     mkdir -p shots
     out="shots/$(date +%Y%m%d-%H%M%S).png"
-    "${SSH[@]}" "$RT"' rm -f /tmp/naomi-shot.png; systemctl --user kill -s USR2 naomi-shell; for i in 1 2 3 4 5 6; do [ -s /tmp/naomi-shot.png ] && break; sleep 1; done'
+    # сигнал — только самой оболочке (--kill-whom=main): без этого его получали и программы в её группе, и процессы
+    # движка браузера от него умирали — страница чернела (2 декабря 2026)
+    "${SSH[@]}" "$RT"' rm -f /tmp/naomi-shot.png; systemctl --user kill --kill-whom=main -s USR2 naomi-shell; for i in 1 2 3 4 5 6; do [ -s /tmp/naomi-shot.png ] && break; sleep 1; done'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 "$PHONE:/tmp/naomi-shot.png" "$out"
     echo "$out"
     ;;
@@ -69,10 +78,54 @@ tap|swipe|key|pinch)
     [ "$1" = key ] || [ "$1" = pinch ] || shift
     "${SSH[@]}" "python3 ~/naomi/naomi-tap $*"
     ;;
+frames)
+    # кто пропускает кадры: программа, оболочка или передача экрану (docs/SMOOTH.md, раздел 7)
+    shift
+    "${SSH[@]}" "python3 ~/naomi/naomi-frames $*"
+    ;;
 bench)
     # прогон плавности (docs/SMOOTH.md): bench [часть имени сценария …]
     shift
     "${SSH[@]}" "python3 ~/naomi/naomi-bench $*"
+    ;;
+eye)
+    shift
+    "${SSH[@]}" "python3 ~/naomi/naomi-eye $*"
+    ;;
+hand)
+    shift
+    "${SSH[@]}" "python3 -u ~/naomi/naomi-hand $*"
+    ;;
+ruler)
+    # тестовые страницы (device/webtest/) — на телефон, сервер — службой пользователя до перезагрузки
+    "${SSH[@]}" 'mkdir -p /tmp/webtest'
+    rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8" device/webtest/ "$PHONE:/tmp/webtest/"
+    "${SSH[@]}" '[ -d /tmp/webtest/heavy ] || python3 /tmp/webtest/heavy.py'   # картинки тяжёлой страницы (heavy.html)
+    "${SSH[@]}" "$RT"' systemctl --user is-active -q naomi-webtest || systemd-run --user -q --unit=naomi-webtest --working-directory=/tmp/webtest python3 /tmp/webtest/server.py'
+    echo "сервер запущен. В браузере телефона откройте 127.0.0.1:8765/scroll.html — и tools/phone eye"
+    echo "остановить: tools/phone ssh 'systemctl --user stop naomi-webtest'"
+    ;;
+webtrace)
+    # Браузер слушает порт отладки, только пока есть файл-метка в памяти ($XDG_RUNTIME_DIR/naomi-webdebug,
+    # shell/apps/web/main.cpp): порт виден только самому телефону, метка стирается здесь же и при перезагрузке
+    secs="${2:-12}"; mkdir -p traces; out="traces/web-$(date +%Y%m%d-%H%M%S).json.gz"
+    "${SSH[@]}" "$RT"' touch $XDG_RUNTIME_DIR/naomi-webdebug; pkill -TERM -x naomi-web; echo "откройте браузер на телефоне (жду до минуты)…"
+        for i in $(seq 60); do ss -ltn 2>/dev/null | grep -q 127.0.0.1:9222 && break; sleep 1; done
+        rm -f $XDG_RUNTIME_DIR/naomi-webdebug
+        python3 ~/naomi/naomi-webtrace '"$secs"' /tmp/naomi-webtrace.json && gzip -1 -f /tmp/naomi-webtrace.json'
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$PHONE:/tmp/naomi-webtrace.json.gz" "$out"
+    "${SSH[@]}" 'rm -f /tmp/naomi-webtrace.json.gz'
+    echo "запись: $out (открывается в ui.perfetto.dev; порт отладки закроется, когда браузер перезапустят)"
+    ;;
+ktrace)
+    secs="${2:-10}"; mkdir -p traces; out="traces/kernel-$(date +%Y%m%d-%H%M%S).txt.gz"
+    "${SSH[@]}" "python3 ~/naomi/naomi-ktrace record $secs /tmp/naomi-ktrace.txt && gzip -1 -c /tmp/naomi-ktrace.txt > /tmp/naomi-ktrace.txt.gz"
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$PHONE:/tmp/naomi-ktrace.txt.gz" "$out"
+    echo "запись: $out; на телефоне — /tmp/naomi-ktrace.txt (разбор вокруг момента: naomi-ktrace at /tmp/naomi-ktrace.txt МОМЕНТ)"
+    ;;
+touchrate)
+    # частота сообщений тачскрина (docs/SMOOTH.md): запустить и водить пальцем по экрану
+    "${SSH[@]}" "python3 ~/naomi/naomi-touchrate ${2:-5}"
     ;;
 log)
     "${SSH[@]}" "$RT"' journalctl --user -u naomi-shell --no-pager -o cat -n '"${2:-80}"

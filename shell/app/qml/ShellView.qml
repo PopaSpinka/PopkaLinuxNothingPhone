@@ -62,7 +62,7 @@ Item {
     property bool hudOn: false              // HUD разработчика — включается в «Настройки» → «Система»
     property date now: new Date()
 
-    readonly property var external: []      // программы — отдельные процессы (их имена; сейчас таких нет)
+    readonly property var external: ["web"]   // программы — отдельные процессы: «Браузер» (apps/web, docs/WEB.md)
     // страница открытой программы-страницы («Настройки», экран проекта) — ей жест «назад» (backKind …)
     readonly property var appPage: app === "settings" ? settingsLoader.item : app === "gallery" ? galleryLoader.item
                                  : app === "camera" ? cameraLoader.item : appLoader.item
@@ -190,11 +190,21 @@ Item {
         }
         toplevel.sendFullscreen(windowSize(name))
         const w = Object.assign({}, windows)
-        w[name] = { pid: pid, xdgSurface: xdgSurface, toplevel: toplevel }
+        // Второе окно той же программы (окно выбора файла у браузера) встаёт поверх первого, первое помним под ним:
+        // раньше второе окно затирало первое, и после его закрытия программа оставалась на заставке (3 декабря 2026)
+        const under = w[name]
+        w[name] = { pid: pid, xdgSurface: xdgSurface, toplevel: toplevel,
+                    below: under && under.pid === pid && under.xdgSurface && under.xdgSurface.surface ? under : null }
         windows = w
     }
     function removeWindow(name) {
         const w = Object.assign({}, windows)
+        const below = w[name] ? w[name].below : null
+        if (below && below.xdgSurface && below.xdgSurface.surface) {   // закрылось верхнее окно — снова первое
+            w[name] = below
+            windows = w
+            return
+        }
         delete w[name]
         windows = w
         if (app === name)
@@ -270,7 +280,7 @@ Item {
     }
     function drawn(name) {          // у программы-процесса есть окно с картинкой
         const w = windows[name]
-        return w !== undefined && w.xdgSurface.surface !== null && w.xdgSurface.surface.hasContent
+        return w !== undefined && !!w.xdgSurface.surface && w.xdgSurface.surface.hasContent   // (процесс ушёл — поверхности нет)
     }
     // программа стала готова, пока ждали (окно ещё открывается — не трогать)
     function openWhenReady(name) {
@@ -481,6 +491,8 @@ Item {
             id: appSurface
             visible: root.appWindow !== null && surface !== null && surface.hasContent
             shellSurface: root.appWindow ? root.appWindow.xdgSurface : null
+            // экран погашен — новые кадры программы не берём: оболочке нечего перерисовывать (Main.qml, WaylandOutput)
+            bufferLocked: !naomiPower.displayOn
             // xdg-интеграция Qt ставит окно «на весь экран» в угол вывода (0, 0) — двигаем пустышку,
             // а место окна задаёт оболочка
             moveItem: Item {}

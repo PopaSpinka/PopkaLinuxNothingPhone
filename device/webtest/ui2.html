@@ -1,0 +1,9 @@
+<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><meta charset=utf-8>
+<style>body{margin:0;font:18px sans-serif}.b{display:block;box-sizing:border-box;width:100%;height:100px;font-size:22px;margin:0;border:1px solid #888}</style>
+<button class=b onclick="rep('prompt',prompt('Как вас зовут?','Аня'))">prompt</button>
+<button class=b onclick="t.value='скопировано-1';t.select();rep('execCopy',document.execCommand('copy'))">скопировать (старый способ)</button>
+<button class=b onclick="navigator.clipboard.writeText('скопировано-2').then(()=>navigator.clipboard.readText()).then(x=>rep('clipboard',x),e=>rep('clipboard','ОШИБКА '+e.name))">скопировать (новый способ)</button>
+<a class=b href="a.wav" download>скачать файл</a>
+<a class=b href="test.pdf">открыть PDF</a>
+<input id=t style="width:90%"><p id=o>—</p>
+<script>function rep(k,v){o.textContent=k+': '+v;fetch('/report',{method:'POST',body:JSON.stringify({ui:k,v:v})})}</script>

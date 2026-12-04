@@ -1,5 +1,103 @@
 # Changelog
 
+## v0.3.0 — December 3, 2026
+
+Browser. The phone gets its own browser on Qt WebEngine (Chromium) with mobile sites, downloads, an optional ad
+blocker and scrolling at 120 Hz, and the whole shell got smoother along the way. Wi-Fi now works on 5 GHz.
+
+To get everything, install the attached packages in this order (`docs/INSTALL.en.md`, step 8): the kernel
+package `7.2.9-r104` (it carries the 5 GHz fix; `r103` from earlier releases does not), reboot, then the two
+`qt6-qtwebengine` packages (`tools/webengine install`). Without our engine build the browser still works, but
+draws at 60 Hz and scrolls in jerks. The four libcamera packages are attached again, unchanged since v0.2.0.
+
+Known problems: when a finger catches a page that is still gliding, the page stands for 20–75 ms before it
+follows the finger; at very high scroll speed images may look striped (cause not found); no Netflix (no DRM);
+the large-blocks memory setting has not been watched over long uptimes. The kernel package `r104` is built from
+the same recipe as the `r103` running on the author's phone; only the number differs.
+
+
+- **Browser** on the home screen: our own browser on Qt WebEngine (Chromium). Sites get their mobile versions,
+  the address bar sits at the bottom, the shell keyboard types addresses and searches (DuckDuckGo), a swipe from the
+  left edge goes back. YouTube plays. Needs `qt6-qtwebengine-dev` to build (`docs/WEB.md`). No Netflix yet.
+- **Browser draws at 120 Hz.** Qt WebEngine never told Chromium the display's refresh rate, so pages ran at 60
+  frames per second. Our build of `qt6-qtwebengine` (one small patch, `device/webengine/`, built and installed
+  with `tools/webengine`) passes the rate and keeps the frame clock in step with the window: a test page went from
+  60.0 to about 117 frames per second. The package is pinned; a system update with a new Qt needs a rebuild.
+- **Scrolling in the browser no longer judders while frames are on time.** Frames arrived every 8.35 ms, but
+  the page moved by uneven steps. Two causes. The engine's frame clock was re-phased in jumps (and the panel runs
+  at about 119.75 Hz, not 120), which shook a flung page; and the time of each touch never reached the page: Qt
+  Quick held touches back until its next frame, Qt Wayland stamped them with the time of forwarding, and Qt
+  dropped the kernel's time when reading the touchscreen. Now touches go out at once with the kernel's time, the
+  shell measures the real refresh rate and publishes the display's real vsync, and the engine follows it. On a
+  ruler test page: jerks after a fling went from 8–12 per 100 frames to 0.6–2, under the finger from about 50 to
+  3–5 (`docs/SMOOTH.md`, section 8). Needs the second version of our engine patch (`qt6-qtwebengine` r105).
+- **The shell no longer waits 2 ms before every frame.** Qt delays each window update "in case more arrives"
+  (5 ms, scaled to 2 ms at 120 Hz); from a program handing over its frame to the shell starting its own took
+  2.3 ms, now 0.2 ms (`QT_QPA_UPDATE_IDLE_TIME=0` in the shell's service). On a heavy real site jerks after a
+  fling went from about 6–8 per 100 frames to 4–6; the rest is not fixed yet (`docs/SMOOTH.md`, section 9).
+- Shell: frames for app windows now start on the display tick and the UI thread no longer waits for the display —
+  touches reach apps in 0.4 ms instead of 2–3 ms; browser scrolling after a fling is about three times smoother.
+- Browser: finished page frames are queued one per display tick (engine switch on by default).
+- **Browser: scrolling under the finger through new content is smoother.** Two causes found. The engine built the
+  mip chain of every new image on the CPU, on the thread that presents frames, in one uninterruptible command
+  (10–28 ms per image); our engine patch `0004-gpu-mips.patch` (package r110) lets the GPU build it. And the main
+  threads of the shell and the browser, which pass touches on, were pushed back by the browser's boosted threads;
+  they now run ahead of them. On a heavy news site, scrolling down: 18–20 jerks per 100 frames under the finger
+  instead of 27–32, the engine drops 1.3–1.7 % of frames instead of 2.5–4.1 % (`docs/SMOOTH.md`, section 14).
+- **Browser: new content no longer stalls frame output.** The kernel built every new GPU buffer out of 4 KB pages
+  at the moment a frame was submitted (15–50 ms with the finished frame waiting). The phone service now lets the
+  kernel use large blocks for shared memory (`transparent_hugepage/shmem_enabled=within_size`): frame-output
+  stalls on a heavy site dropped from about 200 ms to 55 ms per five flings, jerks under the finger from 19–21 to
+  15 per 100 frames (`docs/SMOOTH.md`, section 15). Opt out with an empty `/etc/naomi/no-big-pages`.
+- Browser: a five-second housekeeping scan of the process list no longer runs on the main thread (it paused touch
+  and frames for 20–40 ms every five seconds while scrolling).
+- New diagnostic `tools/phone hand`: records while a person scrolls and lists picture freezes with the engine thread
+  that was busy.
+- Engine package r111: one more experimental switch (`QTWEBENGINE_END_FENCE=flush`), off; it did not help.
+- New diagnostics: `device/naomi-perfnames` (CPU profile of the engine with function names, from the new
+  `qt6-qtwebengine-syms` side package) and `device/naomi-jerks` (what stood still at each jerk); `naomi-eye` can
+  scroll downward only (`NAOMI_EYE_DOWN=1`).
+- Engine package r108: three more experimental switches (GPU memory purge delay, kept frame texture, raster tile
+  size), all off; measured, none of them reduced scroll jerks.
+- Engine package r107: trace marks inside the frame hand-over and three experimental switches, all off; behaves
+  as r105. `tools/phone ktrace` now also records the GPU queue (`naomi-ktrace gpu`).
+- **Diagnostics** (`docs/DIAG.md`): `tools/phone eye` reads a ruler page off the screen frame by frame and counts
+  what the eye sees — repeated frames, double steps, uneven steps; `tools/phone webtrace` records the browser
+  engine from inside; `tools/phone ktrace` records the kernel's scheduling (who held the CPU, who waited, and
+  which thread worked longer than usual before a late frame). `tools/phone eye -s` measures any real page, not
+  only the ruler.
+- **Single dropped frames are mostly gone.** The panel takes 7.75 ms of each 8.35 ms period to receive a frame,
+  which leaves about a millisecond to hand over the next one; a late hand-over cost a whole extra period. Now the
+  CPU cores stay out of deep sleep while frames are moving, the two shell threads on that path get priority, and
+  the hand-over to the kernel runs in the shell's own thread (`shell/kmsflip`). A shell-wide run went from 108
+  dropped frames in 12,499 to 23 in 13,917; a hard fling in the browser from 60 in 751 to 5 in 846. No clock
+  speeds were raised. `tools/phone frames` shows which stage drops a frame (`docs/SMOOTH.md`, section 7).
+- **Browser: file picker, screen stays on for video, sites in your language.** A site asking for a file gets the
+  browser's own picker (Photos, Downloads, Storage, thumbnails) instead of a desktop dialog that left the browser
+  stuck on its splash; the shell now also keeps an app's first window when it opens a second one. The screen no
+  longer turns off while a video is playing. Sites get the shell's language (Russian or English) instead of
+  always English.
+- **Browser: phone-sized lists and dialogs, PDF, download notice, copy buttons.** A site's drop-down list opens as a
+  sheet with large rows; `alert`, `confirm` and `prompt` use the browser's own sheet instead of a grey desktop
+  window. PDF files open in the page. A download shows a notice above the bar (progress, cancel, done). "Copy"
+  buttons on sites work; the newer clipboard API asks you first, since it also lets the site read the clipboard.
+- **Browser: Downloads, dark theme for sites, a complete phone identity.** A Downloads button appears in the bar
+  once something is saved: tap a file to open it in the browser, press and hold to delete. Sites are told the
+  system is dark, so those with a dark theme use it. Client hints, `navigator.platform` and pointer media queries
+  now say "Android phone with a touch screen", matching the user agent.
+- **Settings → Browser: block ads and trackers.** Off by default. Turning it on downloads EasyList, EasyPrivacy
+  and RU AdList and keeps the whole-domain rules (about 104,000 addresses); the list refreshes weekly. The browser
+  picks the switch up at once; reload the page. Ads a site serves from its own address are not removed.
+- **Apps stop drawing while the screen is off.** A windowed app kept sending frames to a blanked screen; after
+  wake-up the output could get stuck at 4–5 frames per second until the shell restarted.
+- **Apps in their own window now draw on the GPU.** The shell answered apps with an old protocol version that does
+  not say which GPU to use, so Mesa silently fell back to drawing on the CPU. The browser was the first to show it:
+  pages scrolled in jerks. One key in the shell service fixes it; CPU time for the same scroll of a news site went
+  from 44–48 s to 9–10 s (`docs/SMOOTH.md`).
+- **Wi-Fi on 5 GHz** works. The kernel loaded a generic radio calibration, so the access point could not hear the
+  phone on 5 GHz and it always fell back to 2.4 GHz. Kernel patch `0009` names the phone's own calibration, which
+  the system already ships. Measured download speed went from 50–65 to 325–440 Mbit/s. Needs the new kernel package.
+
 ## v0.2.0 — December 2, 2026
 
 Camera and Gallery. All three cameras of the phone take photos. To get the cameras, install the attached kernel

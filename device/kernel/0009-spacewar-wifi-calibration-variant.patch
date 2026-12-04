@@ -1,0 +1,24 @@
+Subject: [PATCH] arm64: dts: qcom: sm7325-nothing-spacewar: set Wi-Fi
+ calibration variant
+
+The WCN6750 on this phone reports the generic board id 0xff, so ath11k
+loads the generic reference calibration from board-2.bin. With it the
+phone receives on 5 GHz but its frames are not heard by the access
+point: authentication to any 5 GHz BSS times out and the phone falls
+back to 2.4 GHz.
+
+The system's board-2.bin already carries this phone's own calibration
+as "variant=Nothing_Spacewar". Name the variant so the driver picks it.
+---
+ arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -1685,5 +1685,6 @@
+ };
+ 
+ &wifi {
++	qcom,calibration-variant = "Nothing_Spacewar";
+ 	status = "okay";
+ };

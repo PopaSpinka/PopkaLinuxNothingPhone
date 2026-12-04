@@ -19,12 +19,13 @@ ALLOW = [
     'README.md', 'README.ru.md', 'LICENSE', 'THIRD-PARTY.md', 'CHANGELOG.md',
     'assets/fonts/*', 'assets/wallpapers/glyph-dots.png',
     'device/**', 'shell/**',
-    'tools/phone', 'tools/kernel', 'tools/libcamera', 'tools/bootimg-swap-kernel.py', 'tools/release',
-    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/GALLERY.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
+    'tools/phone', 'tools/kernel', 'tools/libcamera', 'tools/webengine', 'tools/bootimg-swap-kernel.py', 'tools/release',
+    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/DIAG.md', 'docs/GALLERY.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
     'docs/LANG.md', 'docs/PORT.md', 'docs/SETTINGS.md', 'docs/SMOOTH.md', 'docs/STATUS.md', 'docs/SYSTEM.md',
-    'docs/UPDATE.md', 'docs/RELEASE.md', 'docs/screens/*',
+    'docs/UPDATE.md', 'docs/RELEASE.md', 'docs/WEB.md', 'docs/screens/*',
 ]
 SKIP_NAMES = {'.DS_Store'}
+UPSTREAM = 'device/webengine/aport/'   # рецепт Alpine как есть (docs/WEB.md): почты авторов правок — не наши
 BINARY_OK = {'.ttf', '.png', '.jpg', '.jpeg'}
 GITIGNORE = '# образы прошивки и пакеты ядра — большие, берутся из выпуска или собираются\nimages/\nshots/\nbuild/\n.DS_Store\n'
 
@@ -130,6 +131,8 @@ def check(files):
                     s = m.group(0)
                     if s in ok:
                         continue
+                    if rel.startswith(UPSTREAM) and name in ('почта', 'похоже на IMEI'):
+                        continue                       # чужой открытый рецепт: подписи авторов правок, числа в коде
                     if name == 'почта' and (s.endswith(MAIL_OK[:2]) or any(k in s for k in MAIL_OK)):
                         continue
                     if name == 'почта' and s.rsplit('.', 1)[1] in ('qml', 'cpp', 'h', 'js', 'png', 'local'):

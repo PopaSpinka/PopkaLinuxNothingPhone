@@ -1,5 +1,7 @@
 #include "shell_compositor.h"
 
+#include "shell_touch.h"
+
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QMimeData>
@@ -76,4 +78,9 @@ bool ShellCompositor::focusHasDataDevice() const
         return true;
     QtWayland::DataDevice *device = QWaylandSeatPrivate::get(seat)->dataDevice();
     return device && device->resourceMap().value(focus->waylandClient());
+}
+
+QWaylandTouch *ShellCompositor::createTouchDevice(QWaylandSeat *seat)
+{
+    return new ShellTouch(seat);
 }

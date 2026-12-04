@@ -1,0 +1,44 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="background:#111;color:#eee;font:15px sans-serif;margin:0">
+<button id=go style="width:100vw;height:60vh;font-size:32px;background:#063;color:#fff;border:0">НАЧАТЬ</button>
+<div id=stage></div><pre id=o style="margin:12px;white-space:pre-wrap"></pre>
+<script>
+const FILES = ['h264_1080p30.mp4', 'h264_1080p60.mp4', 'vp9_1080p30.webm', 'vp8_1080p30.webm', 'av1_720p30.webm', 'hevc_1080p30.mp4', 'a.mp3', 'a.m4a', 'a.opus', 'a.ogg', 'a.flac', 'a.wav'];
+const R = {}; const sleep = ms => new Promise(r => setTimeout(r, ms));
+const show = () => o.textContent = Object.entries(R).map(([k, v]) => k + ': ' + v).join('\n');
+async function one(file, opts = {}) {
+  const video = !file.startsWith('a.');
+  const el = document.createElement(video ? 'video' : 'audio');
+  el.playsInline = true; el.muted = !!opts.muted; el.volume = 0.04; el.style.width = '50vw'; el.src = file;
+  stage.replaceChildren(el);
+  const t0 = performance.now(); let started = null, err = null;
+  el.addEventListener('playing', () => { if (started === null) started = Math.round(performance.now() - t0); });
+  el.addEventListener('error', () => { err = 'ошибка ' + (el.error ? el.error.code + ' ' + el.error.message : '?'); });
+  try { await el.play(); } catch (e) { return 'play() отклонён: ' + e.name; }
+  await sleep(opts.ms || 4500);
+  let s = err || `играет, старт за ${started} мс, прошло ${el.currentTime.toFixed(2)} с из ${((performance.now() - t0) / 1000).toFixed(2)}`;
+  if (video && !err) { const q = el.getVideoPlaybackQuality(); s += `, ${el.videoWidth}x${el.videoHeight}, кадров ${q.totalVideoFrames}, потеряно ${q.droppedVideoFrames}`; }
+  el.pause(); el.removeAttribute('src'); el.load();
+  return s;
+}
+(async () => {   // до касания: автозапуск
+  R['автозапуск без звука'] = await one('h264_1080p30.mp4', {muted: true, ms: 1500});
+  R['автозапуск со звуком'] = await one('a.mp3', {ms: 1500});
+  show();
+})();
+go.onclick = async () => {
+  go.remove();
+  if (!location.search.includes('tail')) for (const f of FILES) { R[f] = await one(f); show(); }
+  // перемотка и скорость
+  const v = document.createElement('video'); v.src = 'h264_1080p30.mp4'; v.muted = true; v.playsInline = true; v.style.width = '50vw'; stage.replaceChildren(v);
+  await v.play(); v.currentTime = 4; await sleep(800); const seek = v.currentTime.toFixed(2); v.playbackRate = 2; await sleep(700);
+  R['перемотка на 4 с / скорость 2×'] = seek + ' → ' + v.currentTime.toFixed(2);
+  // во весь экран (касание было)
+  try { const fs = await Promise.race([v.requestFullscreen().then(() => 'да'), sleep(3000).then(() => 'ТАЙМАУТ: ответа нет')]); await sleep(700); R['во весь экран'] = fs + ', элемент во весь экран: ' + (document.fullscreenElement === v) + ', окно ' + innerWidth + 'x' + innerHeight; if (document.fullscreenElement) await Promise.race([document.exitFullscreen(), sleep(2000)]); } catch (e) { R['во весь экран'] = 'отказ: ' + e.name; }
+  show(); try { const w = await Promise.race([navigator.clipboard.writeText('naomi').then(() => 'записано'), sleep(3000).then(() => 'ТАЙМАУТ: ответа нет')]); R['буфер обмена после касания'] = w + '; чтение: ' + await Promise.race([navigator.clipboard.readText(), sleep(3000).then(() => 'ТАЙМАУТ')]); } catch (e) { R['буфер обмена после касания'] = 'отказ: ' + e.name; } show(); const ta = document.createElement('textarea'); ta.value = 'naomi2'; document.body.append(ta); ta.select(); R['копирование старым способом (execCommand)'] = document.execCommand('copy'); ta.remove();
+  // звук через WebAudio
+  try { const c = new AudioContext(); const os = c.createOscillator(), g = c.createGain(); g.gain.value = 0.03; os.connect(g).connect(c.destination); os.start(); await sleep(600); R['WebAudio'] = c.state + ', время идёт: ' + (c.currentTime > 0.3); os.stop(); c.close(); } catch (e) { R['WebAudio'] = 'ошибка ' + e.name; }
+  R['готово'] = 'да'; show();
+  fetch('/report', {method: 'POST', body: JSON.stringify({page: 'media', R})});
+};
+</script>

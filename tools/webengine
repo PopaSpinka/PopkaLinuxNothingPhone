@@ -1,0 +1,109 @@
+#!/bin/bash
+# Движок браузера (Qt WebEngine) с нашей правкой: кадры в такт экрану, 120 Гц (docs/WEB.md, «Свой движок»).
+# Рецепт — device/webengine/aport (рецепт Alpine как есть) + device/webengine/*.patch (наши правки).
+#   tools/webengine status   — какой движок на телефоне, закреплён ли, наш ли
+#   tools/webengine build    — собрать пакеты (несколько часов); пакеты — в images/webengine/
+#   tools/webengine log      — как идёт сборка (хвост журнала)
+#   tools/webengine install  — поставить собранные пакеты на телефон и закрепить версию (спросит пароль sudo телефона)
+#   tools/webengine restore  — вернуть движок системы (спросит пароль sudo телефона)
+# Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
+# (6.140.0-r4 → 6.140.0-r104): по ней видно, что пакет наш, и обновление системы его не заменит.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PKG=qt6-qtwebengine
+PARTS="qt6-qtwebengine qt6-qtwebengine-dev"
+PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+vm() { limactl shell nura -- bash -lc "$1"; }
+APORT='$HOME/.local/var/pmbootstrap/cache_git/pmaports/temp/'"$PKG"
+LOG='$HOME/webengine-build.log'
+
+ask_sudo() {
+    if [ -z "${NAOMI_SUDO:-}" ]; then
+        read -r -s -p "Пароль sudo на телефоне: " NAOMI_SUDO; echo
+    fi
+}
+
+case "${1:-}" in
+status)
+    "${SSH[@]}" "echo \"пакет: \$(apk info -e -v $PKG 2>/dev/null || echo 'не найден')\"
+        echo \"закреплено: \$(grep -o -E '^$PKG=[^ ]*' /etc/apk/world || echo нет)\"
+        apk info -e -v $PKG 2>/dev/null | grep -q -E -- '-r1[0-9][0-9]\$' \
+            && echo 'наша правка (120 Гц): есть' || echo 'наша правка (120 Гц): НЕТ — страницы рисуются 60 раз в секунду'"
+    ;;
+build)
+    ls device/webengine/*.patch >/dev/null
+    pkgrel=$(sed -n 's/^pkgrel=//p' device/webengine/aport/APKBUILD)
+    [ "$pkgrel" -ge 100 ] || { echo "в device/webengine/aport/APKBUILD выпуск меньше 100" >&2; exit 1; }
+    # рецепт — в виртуалку, начисто
+    vm "rm -rf $APORT && mkdir -p $APORT"
+    tar cf - -C device/webengine/aport . | vm "tar xf - -C $APORT"
+    for p in device/webengine/*.patch; do
+        name="naomi-$(basename "$p")"
+        grep -q "^	$name\$" device/webengine/aport/APKBUILD || { echo "$name не вписан в source рецепта" >&2; exit 1; }
+        vm "cat > $APORT/$name" < "$p"
+    done
+    vm "set -e -o pipefail
+        pmbootstrap -y checksum $PKG >/dev/null 2>&1
+        # Сборке нужна общая память (/dev/shm) на запись, а pmbootstrap создаёт её закрытой для сборщика и перед
+        # сборкой пересоздаёт среду — без этого шаг generate_bindings падает. Открываем, пока сборка идёт.
+        ( while sleep 5; do sudo chmod 1777 \$HOME/.local/var/pmbootstrap/chroot_native/dev/shm 2>/dev/null || true; done ) &
+        trap \"kill \$! 2>/dev/null\" EXIT
+        echo \"собираю \$(sed -n 's/^pkgver=//p' $APORT/APKBUILD)-r$pkgrel — это часы; ход: tools/webengine log\"
+        pmbootstrap -y --timeout 36000 build --force --arch aarch64 $PKG > $LOG 2>&1 || { tail -40 $LOG; exit 1; }
+        tail -5 $LOG"
+    ver=$(vm "sed -n 's/^pkgver=//p' $APORT/APKBUILD")-r$pkgrel
+    rm -rf images/webengine && mkdir -p images/webengine
+    for part in $PARTS; do
+        vm "cat \$HOME/.local/var/pmbootstrap/packages/edge/aarch64/$part-$ver.apk" > "images/webengine/$part-$ver.apk"
+    done
+    ls -l images/webengine/ | tail -n +2
+    echo "готово: images/webengine/, версия $ver"
+    ;;
+log)
+    # ход сборки pmbootstrap пишет в свой журнал; в $LOG — только начало и итог
+    vm "L=\$HOME/.local/var/pmbootstrap/log.txt
+        tail -c 20000 \$L | tr '\r' '\n' | grep -a -v '^\$' | tail -${2:-6} | cut -c1-160
+        if pgrep -f 'pmbootstrap.*build' >/dev/null; then
+            step=\$(tail -c 20000 \$L | tr '\r' '\n' | grep -a -o '^\[[0-9]*/[0-9]*\]' | tail -1)
+            echo \"--- сборка ИДЁТ, шаг \${step:-?} (первое число растёт до второго)\"
+        elif grep -a -q 'ERROR\|FAILED' $LOG; then
+            echo '--- сборка УПАЛА:'; grep -a 'ERROR\|FAILED' $LOG | tail -3 | cut -c1-200
+        else
+            echo '--- сборка ЗАКОНЧЕНА'; tail -2 $LOG | cut -c1-200
+        fi"
+    ;;
+install)
+    first=$(ls -t images/webengine/$PKG-[0-9]*-r1[0-9][0-9].apk | head -1)
+    ver=$(basename "$first" .apk); ver=${ver#$PKG-}
+    ask_sudo
+    "${SSH[@]}" 'rm -rf /tmp/naomi-webengine && mkdir -p /tmp/naomi-webengine'
+    files=()
+    for part in $PARTS; do files+=("images/webengine/$part-$ver.apk"); done
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "${files[@]}" "$PHONE:/tmp/naomi-webengine/"
+    # ставим файлами и закрепляем версию: «apk upgrade» дальше обновляет всё, кроме движка
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+        set -e
+        apk add --allow-untrusted /tmp/naomi-webengine/*.apk 2>&1 | tail -8
+        # apk после установки файлом сам пишет в world строки вида «пакет><Q1…» — убираем все строки движка
+        sed -i \"/^qt6-qtwebengine\\(-dev\\)\\{0,1\\}\\([=<>].*\\)\\{0,1\\}\$/d\" /etc/apk/world
+        for p in $PARTS; do echo \"\$p=$ver\" >> /etc/apk/world; done
+        rm -rf /tmp/naomi-webengine
+        echo \"закреплено: \$(grep -E \"^qt6-qtwebengine\" /etc/apk/world | tr \"\\n\" \" \")\"'"
+    "${SSH[@]}" 'pkill -TERM naomi-web || true'
+    echo "поставлено $ver. Браузер закрыт — откройте заново; потом — tools/webengine status"
+    ;;
+restore)
+    ask_sudo
+    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+        set -e
+        sed -i \"s/^\\(qt6-qtwebengine\\(-dev\\)\\{0,1\\}\\)=.*/\\1/\" /etc/apk/world
+        apk upgrade --available qt6-qtwebengine qt6-qtwebengine-dev 2>&1 | tail -5
+        apk info -e -v qt6-qtwebengine'"
+    "${SSH[@]}" 'pkill -TERM naomi-web || true'
+    ;;
+*)
+    sed -n '2,8p' "$0"
+    ;;
+esac
