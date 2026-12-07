@@ -174,10 +174,13 @@ void Audio::refresh()
             QHash<QString, QString> bluez;   // выходы наушников Bluetooth → имя устройства
             QString fresh;                   // только что подключившиеся
             int desk = -1;
+            m_playing = false;
             for (const QJsonValue &v : QJsonDocument::fromJson(list).array()) {
                 const QJsonObject s = v.toObject();
                 const QString name = s.value("name").toString();
                 names << name;
+                if (name == def)
+                    m_playing = s.value("state").toString() == QLatin1String("RUNNING");
                 if (name.startsWith("bluez_")) {
                     // имя не латиницей pactl -f json отдаёт как «(null)»
                     const QString desc = s.value("description").toString();
@@ -292,6 +295,18 @@ void Audio::VolumeUp()
 void Audio::VolumeDown()
 {
     SetVolume((m_target >= 0 ? m_target : volume()) - STEP);
+}
+
+void Audio::VolumeKeyDark(double direction)
+{
+    if (!m_playing) {
+        qCInfo(lcAudio, "кнопка громкости при тёмном экране: звук не идёт — не трогаю");
+        return;
+    }
+    if (direction > 0)
+        VolumeUp();
+    else if (direction < 0)
+        VolumeDown();
 }
 
 void Audio::SetMuted(bool on)

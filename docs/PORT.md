@@ -73,7 +73,7 @@ tools/phone build && NAOMI_SUDO=пароль tools/phone install
 sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
   qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
   qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils qt6-qtwebengine-dev
+  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils ffmpeg-dev qt6-qtwebengine-dev
 ```
 
 Доступ к экрану, вводу и звуковой карте без root дают группы `video`, `input` и `audio`.

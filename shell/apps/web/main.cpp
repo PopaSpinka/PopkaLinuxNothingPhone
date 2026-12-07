@@ -10,6 +10,9 @@
 
 #include <QDBusMessage>
 #include <QDBusConnection>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QDir>
 #include <QFont>
 #include <QGuiApplication>
@@ -67,16 +70,61 @@ public:
 // раз в 10 с пишет в журнал страницы метку token; браузер в ответ зовёт keepScreenOn() — оболочка начинает отсчёт до
 // гашения экрана заново (org.naomi.Shell, power.h). Метка случайная и живёт в отдельном мире сценариев: сайт её
 // не видит и подделать не может. Браузер упал или видео встало — просьбы кончились, экран гаснет как обычно.
+//
+// Видео на весь экран (docs/WEB.md, «Видео на весь экран и поворот»): setFullscreen(true) — оболочке «окно на весь
+// экран, без строки состояния» (org.naomi.Shell /apps); watchOrientation(true) — naomid включает датчик положения
+// для браузера (Sensors.Watch: просьба — от имени браузера на шине, у оболочки своя), orientation — что он говорит:
+// top-up, left-up, right-up, bottom-up, face-up, face-down, unknown. Выключили, браузер закрылся — датчик снова спит.
 class PhoneHost : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString token MEMBER m_token CONSTANT)
+    Q_PROPERTY(QString orientation READ orientation NOTIFY orientationChanged)
 public:
     using QObject::QObject;
     Q_INVOKABLE void keepScreenOn()
     {
         QDBusConnection::sessionBus().call(QDBusMessage::createMethodCall("org.naomi.Shell", "/power", "org.naomi.Shell.Power", "Activity"),
                                            QDBus::NoBlock);
+    }
+
+    Q_INVOKABLE void setFullscreen(bool on)
+    {
+        QDBusMessage m = QDBusMessage::createMethodCall("org.naomi.Shell", "/apps", "org.naomi.Shell.Apps", "Fullscreen");
+        m << on;
+        QDBusConnection::sessionBus().call(m, QDBus::NoBlock);
+    }
+
+    QString orientation() const { return m_orientation; }
+    Q_INVOKABLE void watchOrientation(bool on)
+    {
+        if (on == m_watching)
+            return;
+        m_watching = on;
+        QDBusConnection bus = QDBusConnection::systemBus();
+        if (on)
+            bus.connect(kPhone, kSensors, "org.freedesktop.DBus.Properties", "PropertiesChanged", this,
+                        SLOT(onSensors(QString, QVariantMap, QStringList)));
+        else
+            bus.disconnect(kPhone, kSensors, "org.freedesktop.DBus.Properties", "PropertiesChanged", this,
+                           SLOT(onSensors(QString, QVariantMap, QStringList)));
+        QDBusMessage watch = QDBusMessage::createMethodCall(kPhone, kSensors, "org.naomi.Phone.Sensors", "Watch");
+        watch << (on ? QStringList{QStringLiteral("orientation")} : QStringList{});
+        bus.call(watch, QDBus::NoBlock);
+        if (!on) {
+            setOrientation(QStringLiteral("unknown"));
+            return;
+        }
+        // положение уже известно (датчик держит кто-то ещё) — сигнала о смене не будет: спросить
+        QDBusMessage get = QDBusMessage::createMethodCall(kPhone, kSensors, "org.freedesktop.DBus.Properties", "Get");
+        get << QStringLiteral("org.naomi.Phone.Sensors") << QStringLiteral("Orientation");
+        auto *w = new QDBusPendingCallWatcher(bus.asyncCall(get), this);
+        connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+            const QDBusPendingReply<QDBusVariant> r = *w;
+            w->deleteLater();
+            if (m_watching && r.isValid())
+                setOrientation(r.value().variant().toString());
+        });
     }
 
     // «Загрузки» браузера: удалить файл. Только из папки загрузок — путь проверяется, ссылки наружу не считаются
@@ -89,8 +137,30 @@ public:
         return QFile::remove(file.canonicalFilePath());
     }
 
+signals:
+    void orientationChanged();
+
+private slots:
+    void onSensors(const QString &, const QVariantMap &changed, const QStringList &)
+    {
+        if (m_watching && changed.contains(QStringLiteral("Orientation")))
+            setOrientation(changed.value(QStringLiteral("Orientation")).toString());
+    }
+
 private:
+    void setOrientation(const QString &o)
+    {
+        if (o == m_orientation)
+            return;
+        m_orientation = o;
+        emit orientationChanged();
+    }
+
+    static constexpr const char *kPhone = "org.naomi.Phone";
+    static constexpr const char *kSensors = "/org/naomi/Phone/Sensors";
     const QString m_token = "naomi-video-" + QUuid::createUuid().toString(QUuid::Id128);
+    QString m_orientation = QStringLiteral("unknown");
+    bool m_watching = false;
 };
 
 // язык оболочки («Система» → «Язык», ~/.config/naomi/look.ini): ru | en

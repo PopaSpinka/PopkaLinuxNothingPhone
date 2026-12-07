@@ -11,6 +11,8 @@ const char PATH[] = "/net/hadess/SensorProxy";
 const char IFACE[] = "net.hadess.SensorProxy";
 const qint64 MOVE_GAP_MS = 1000;   // «сдвинули» клиентам — не чаще раза в секунду
 const QStringList KNOWN = {"orientation", "light", "motion"};
+const int ACCEL_HOLD_MS = 5000;     // акселерометр не нужен — отпустить через 5 с (вдруг снова понадобится)
+const qint64 ACCEL_GAP_MS = 2000;   // отпустили — занять снова не раньше чем через 2 с
 
 } // namespace
 
@@ -22,6 +24,8 @@ Sensors::Sensors(QObject *parent)
     set("Orientation", "unknown");
     set("Light", -1);
     set("Motion", 0u);
+    m_accelLater.setSingleShot(true);
+    connect(&m_accelLater, &QTimer::timeout, this, [this] { syncAccel(true); });
 
     connect(&m_clients, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &who) {
         m_clients.removeWatchedService(who);
@@ -34,6 +38,8 @@ Sensors::Sensors(QObject *parent)
     follow(SVC, [this] {
         m_serviceUp = true;
         m_accel = m_lightHeld = false;
+        m_accelLater.stop();
+        m_accelReleased.invalidate();
         update();
     });
 }
@@ -104,14 +110,41 @@ void Sensors::update()
 {
     if (!m_serviceUp)
         return;
-    const bool accel = wanted("orientation") || wanted("motion");
     const bool light = wanted("light");
-    claim(m_accel, accel, "ClaimAccelerometer", "ReleaseAccelerometer");
+    syncAccel();
     claim(m_lightHeld, light, "ClaimLight", "ReleaseLight");
     if (!wanted("orientation"))
         set("Orientation", "unknown");
     if (!light)
         set("Light", -1);
+}
+
+// timerFired — зовёт m_accelLater: срок ожидания вышел
+void Sensors::syncAccel(bool timerFired)
+{
+    if (!m_serviceUp)
+        return;
+    const bool want = wanted("orientation") || wanted("motion");
+    if (want == m_accel) {
+        m_accelLater.stop();   // снова нужен, пока ждали отпускания (или не нужен, пока ждали занятия)
+        return;
+    }
+    if (!want) {
+        if (!timerFired) {
+            if (!m_accelLater.isActive())
+                m_accelLater.start(ACCEL_HOLD_MS);
+            return;
+        }
+        claim(m_accel, false, "ClaimAccelerometer", "ReleaseAccelerometer");
+        m_accelReleased.start();
+        return;
+    }
+    if (m_accelReleased.isValid() && m_accelReleased.elapsed() < ACCEL_GAP_MS) {
+        m_accelLater.start(int(ACCEL_GAP_MS - m_accelReleased.elapsed()));
+        return;
+    }
+    m_accelLater.stop();
+    claim(m_accel, true, "ClaimAccelerometer", "ReleaseAccelerometer");
 }
 
 void Sensors::onProxy(const QString &iface, const QVariantMap &changed, const QStringList &)

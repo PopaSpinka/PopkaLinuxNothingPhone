@@ -1,0 +1,19 @@
+#!/bin/sh
+# Наушники Bluetooth: режим (музыка / звонок) сам не переключается. По умолчанию module-bluetooth-policy переводит
+# наушники в режим гарнитуры (HFP: звук телефонный, 16 кГц моно), как только программа берёт микрофон, — музыка в
+# наушниках на это время портится. Так же сделано на NaomiOS (BC250: bluetooth.autoswitch-to-headset-profile = false,
+# выбор владельца). Звонки через наушники пока не работают (docs/HARDWARE.md); когда заработают — включать
+# гарнитуру на время звонка самим. Запускает naomi-pulseaudio.service (ExecStartPost). Вернуть как было:
+#   pactl unload-module module-bluetooth-policy && pactl load-module module-bluetooth-policy
+set -eu
+export PULSE_SERVER="unix:${XDG_RUNTIME_DIR}/pulse/native"
+
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    pactl info >/dev/null 2>&1 && break
+    sleep .2
+done
+if pactl list short modules | awk '$2 == "module-bluetooth-policy" && $3 ~ /auto_switch=0/ { found = 1 } END { exit !found }'; then
+    exit 0
+fi
+pactl unload-module module-bluetooth-policy 2>/dev/null || true
+pactl load-module module-bluetooth-policy auto_switch=0 >/dev/null

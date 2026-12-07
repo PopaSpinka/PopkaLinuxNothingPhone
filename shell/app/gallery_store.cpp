@@ -1,4 +1,5 @@
 #include "gallery_store.h"
+#include "video_player.h"
 
 #include <QAtomicInt>
 #include <QCryptographicHash>
@@ -24,6 +25,12 @@ const int kThumb = 384;   // сторона плитки в пикселях: т
 QString thumbDir()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/naomi/thumbs";
+}
+
+QString thumbFile(const QString &path, const QString &stamp)
+{
+    return thumbDir() + "/" + QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha1).toHex())
+            + "-" + stamp + ".jpg";
 }
 
 bool isPhoto(const QString &suffix)
@@ -113,25 +120,31 @@ QImage makeThumb(const QString &id)
     const QString stamp = slash < 0 ? QString() : id.mid(slash + 1);
     if (path.isEmpty())
         return {};
-    const QString cached = thumbDir() + "/"
-            + QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha1).toHex())
-            + "-" + stamp + ".jpg";
+    const QString cached = thumbFile(path, stamp);
     QImage img(cached);
     if (!img.isNull())
         return img.convertToFormat(QImage::Format_RGB32);
 
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    const QSize full = reader.size();
-    if (full.isValid() && !full.isEmpty()) {
-        const double k = double(kThumb) / std::min(full.width(), full.height());
-        if (k < 1)
-            reader.setScaledSize(QSize(int(std::ceil(full.width() * k)), int(std::ceil(full.height() * k))));
-    }
-    img = reader.read();
-    if (img.isNull()) {
-        qWarning("naomi: галерея: %s не читается: %s", qPrintable(path), qPrintable(reader.errorString()));
-        return {};
+    if (isVideo(QFileInfo(path).suffix().toLower())) {
+        img = videoFirstFrame(path, kThumb);   // плитка видео — его первый кадр
+        if (img.isNull()) {
+            qWarning("naomi: галерея: видео %s не читается", qPrintable(path));
+            return {};
+        }
+    } else {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const QSize full = reader.size();
+        if (full.isValid() && !full.isEmpty()) {
+            const double k = double(kThumb) / std::min(full.width(), full.height());
+            if (k < 1)
+                reader.setScaledSize(QSize(int(std::ceil(full.width() * k)), int(std::ceil(full.height() * k))));
+        }
+        img = reader.read();
+        if (img.isNull()) {
+            qWarning("naomi: галерея: %s не читается: %s", qPrintable(path), qPrintable(reader.errorString()));
+            return {};
+        }
     }
     const int side = std::min({ img.width(), img.height(), kThumb });
     img = img.copy((img.width() - side) / 2, (img.height() - side) / 2, side, side).convertToFormat(QImage::Format_RGB32);
@@ -208,7 +221,7 @@ void GalleryStore::rescan()
 
 QString GalleryStore::thumb(int i) const
 {
-    if (i < 0 || i >= m_items.size() || m_items[i].video)
+    if (i < 0 || i >= m_items.size())
         return {};
     return QStringLiteral("image://gallery/") + QString::fromLatin1(m_items[i].path.toUtf8().toHex())
             + "/" + QString::number(m_items[i].mtime);
@@ -226,4 +239,22 @@ double GalleryStore::time(int i) const { return i < 0 || i >= m_items.size() ? 0
 QString GalleryStore::name(int i) const
 {
     return i < 0 || i >= m_items.size() ? QString() : QFileInfo(m_items[i].path).fileName();
+}
+
+bool GalleryStore::remove(int i)
+{
+    if (i < 0 || i >= m_items.size())
+        return false;
+    const Entry e = m_items[i];
+    if (!QFile::remove(e.path) && QFileInfo::exists(e.path)) {
+        qWarning("naomi: галерея: %s не удаляется", qPrintable(e.path));
+        return false;
+    }
+    QFile::remove(thumbFile(e.path, QString::number(e.mtime)));
+    m_items.remove(i);
+    if (e.video)
+        --m_videos;
+    ++m_revision;
+    emit changed();
+    return true;
 }

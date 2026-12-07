@@ -1,5 +1,121 @@
 # Changelog
 
+## Unreleased
+
+## v0.5.0 — December 7, 2026
+
+**The hardware video encoder works on a mainline kernel, and the phone records video.** On this phone
+the mainline driver's encoder was unusable: the first frame given to it rebooted the whole phone. The cause is
+found and fixed, and the fix is in this release as plain kernel patches and a
+ready kernel package, so you can put it on your own phone. The camera got a Photo | Video switch, the gallery
+plays what you record, and everything in the camera since v0.4.0 (autofocus, exposure, start-up) is here too.
+
+To get it: install the attached kernel package `7.2.9-r110` (`docs/INSTALL.en.md`, step 8) and reboot; install
+the four attached libcamera packages `99990.8.0-r110` (`tools/libcamera install`); add the `ffmpeg-dev` package
+on the phone; then update the shell (`tools/phone build`, `tools/phone install`). The encoder firmware
+(`vpu20_1v.mbn`) is not in this repository: it already comes with the system, in the `firmware-nothing-spacewar`
+package. The browser engine packages (`qt6-qtwebengine` r111) are attached again, unchanged since v0.3.0.
+
+How the encoder was brought up (`docs/CAMERA.md`, «Видео: что возможно», and `docs/KERNEL.md`):
+
+- **The reboot.** Guessing did not help, so I booted the phone's stock Android kernel once (kernel only, Android
+  itself never ran), recorded every message it sends to the video firmware and compared with ours
+  (`docs/DIAG.md`). The difference: the firmware reads one of the encoder's service buffers through a *protected*
+  memory stream. Our driver allocated it as ordinary memory, and the hypervisor reset the phone 1–5 ms after the
+  first frame. Patches `0023` (memory protection unit), `0024` (`iris` driver) and `0025` (device tree) do what
+  Android does. `0020` clears a message that went to the firmware with garbage in two fields; `0022` carries
+  four encoder-related differences from the 7.4 `iris` driver; `0028` marks the video block `dma-coherent`.
+- **A black band** 16 pixels wide at the right and bottom: the driver told the firmware the padded buffer size
+  instead of the picture size. Patch `0026`.
+- **Files ten to thirty times too big.** The target bitrate was ignored whatever was set. Cause: the driver
+  passed frame times in nanoseconds, the firmware paces its rate control by them and expects microseconds (the
+  Android trace shows a step of 33333 between frames). Patch `0027`. After it a 4 Mbit/s request gives 4.99, and
+  16 gives 13.5.
+
+Measured on the phone:
+
+| Recording in the camera (7.4 s clips, no frames dropped) | Size | Frames per second | Bitrate |
+|---|---|---|---|
+| Main (IMX766) | 1392 × 1840 | 23.2 | 14.5 Mbit/s |
+| Ultra-wide (S5KJN1) | 1536 × 2032 | 29.7 | 15.8 Mbit/s |
+| Front (IMX471) | 1728 × 2288 | 24.2 | 15.0 Mbit/s |
+
+| Encoder alone, fed as fast as it takes (`tools/enc-probe.c -R`) | Codec | Frames per second |
+|---|---|---|
+| 1920 × 1080 | H.264 | 108 |
+| 2560 × 1440 | H.264 | 70 |
+| 2880 × 1620 | H.264 | 57 |
+| 3200 × 1800 | H.264 | 47.5 |
+| 3840 × 2160 | H.264 | 34.5 |
+| 3840 × 2160 | HEVC | 35.7 |
+
+So the encoder handles about 270–290 million pixels per second whatever the codec: **1440p is its ceiling at
+60 frames per second, 4K fits at 30.** The driver advertises 4K at up to 65 frames per second; that number is
+not reached in practice.
+
+Known problems: video has no sound (microphones do not work yet); the gallery decodes video on the processor,
+not with the hardware decoder; the camera records at the sensors' current 23–30 frames per second, there is no
+60 fps sensor mode yet; recordings longer than 13 seconds, heat and battery use while recording were not
+measured; the recording was checked by scripted taps on the real phone and by looking at the frames, not yet by
+hand in everyday use; the encoder probe hangs at 1 Mbit/s with real-time timestamps (cause not found).
+
+
+- **Video recording.** The camera has a Photo | Video switch; in video mode the shutter turns red and starts and
+  stops a recording. All three cameras record: H.264 by the phone's hardware encoder into MP4, about 15 Mbit/s,
+  portrait, roughly 1400–1700 pixels wide at the sensor's own 23–30 frames per second. No sound yet. The gallery
+  shows videos with a play mark, plays and pauses them and has a seek bar. Two kernel fixes made the encoder usable
+  (patches `0026`, `0027`): it no longer adds a black band at the right and bottom edges, and it now obeys the
+  target bitrate — the driver gave the firmware frame times in nanoseconds where microseconds were expected, so
+  files came out ten to thirty times too big.
+- **Delete a photo from the viewer.** A trash button in the bottom right corner of the full-screen view erases the
+  file from the phone at once, with no confirmation and no recycle bin. The next photo takes its place.
+- **Calmer autofocus that does not get stuck.** The ultra-wide camera kept refocusing, and sometimes stayed
+  blurred whatever it was pointed at. Measured causes: the sharpness figure barely told sharp from blurred (1.4
+  times, most of it sensor noise), any change of it restarted a sweep from the blurred far end, and a blurred
+  scene that happened to measure like the previous sharp one never triggered a search. Now (own libcamera patch
+  `0110`, packages `99990.8.0-r110`) sharpness is measured by squared differences (8 times between sharp and
+  blurred), a changed scene is also recognised by how light is spread over the frame, and continuous autofocus
+  no longer sweeps: it probes with a tiny lens step to each side, climbs towards the sharper one, and falls back
+  to infinity when nothing is in focus. Tap to focus used to start measuring before the lens had moved and
+  could park it at the far end; fixed. The main camera's lens actuator turned out to creep for about a second after
+  a jump; autofocus now probes once more when it has arrived.
+- **The camera opens without flashes and hunting.** Every time a camera started, the picture flashed dark and
+  bright, the colour drifted for a couple of seconds and the lens swept through its range. One cause behind all of
+  it: each start began from scratch. Auto-exposure wrote made-up defaults into the sensor (which still held the
+  right settings from last time), the very first frame was processed without gamma, white balance crept from
+  neutral, and autofocus sent the lens to the far end before scanning. Now the camera carries on from where it was
+  closed (own libcamera patch `0109`, packages `99990.8.0-r108`): reopening or switching cameras gives a steady
+  picture from the first frame, and the lens only moves when the scene has changed. If the light changed a lot
+  while the camera was closed, brightness now rises in measured steps instead of overshooting.
+- **Camera brightness no longer swings.** The main camera's exposure kept jumping up and down. Four causes,
+  all measured on the phone: wrong gain formula for the IMX766 sensor, sensor settings written at random moments
+  (now at the end of every frame), a stale sensor mode in the software ISP, and auto-exposure running four times
+  slower than intended (own libcamera patch `0108`, packages `99990.8.0-r105`). Brightness now settles and stays;
+  it follows a brighter scene in about 0.4 s. All three cameras benefit.
+- **Autofocus finds focus.** Measured how sharpness changes across the lens travel of the ultra-wide and main
+  cameras and rewrote the contrast autofocus to match (own libcamera patch `0107`, packages `99990.8.0-r104`): it
+  looks at the middle of the frame, uses only fresh measurements, scans from infinity towards close-up and settles
+  on the peak in about 0.7 s on the ultra-wide (before: up to 6 s, often missing). With nothing to focus on it
+  rests at infinity. Manual lens position, which never reached the lens before, now works.
+- **Tap to focus.** Tap the viewfinder and the camera focuses there and stays there; tap elsewhere to refocus. A
+  frame shows the spot: white while searching, accent colour when in focus, red when there is nothing to focus on.
+- **The screen stays on while the camera is open.** The power button still turns it off.
+- **Fullscreen video in the browser turns with the phone.** Hold the phone sideways while a video plays full
+  screen and the video turns to landscape; the status bar hides while a video is full screen.
+- The sensor service no longer stays dead after a crash, and the phone service no longer triggers that crash by releasing
+  and claiming the accelerometer in quick succession. Auto-brightness and motion wake-up keep working.
+- **Bluetooth headphones play.** Headphones that connect over Bluetooth LE only (Soundcore AeroFit 2 does this)
+  now get their music channel (A2DP) connected automatically a few seconds later; before, the sound stayed in the
+  speakers. Checked after taking the earbuds out of the case.
+- **Volume buttons work with the screen off** while something is playing. When nothing plays, they do nothing, so
+  presses in a pocket change nothing.
+- **The volume buttons take a photo** while the camera is open (either button; holding one takes a single
+  photo). Elsewhere they still change the volume.
+- **Camera brightness changes smoothly.** The picture no longer brightens and darkens in visible steps: each
+  exposure correction is spread over the frames between two light measurements (own libcamera patch `0106`,
+  packages `99990.8.0-r102`).
+- Headphones no longer switch to the low-quality headset mode by themselves when an app opens the microphone.
+
 ## v0.4.0 — December 6, 2026
 
 Hardware. The Glyph lights on the back, the built-in speakers, the vibration motor and networking over the USB

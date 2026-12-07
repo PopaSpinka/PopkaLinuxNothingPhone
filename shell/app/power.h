@@ -8,7 +8,8 @@
 // QML по watchMotion и зовёт moved) — панель обратно в обычный режим, отсчёт заново; пробуждение — тоже. deep — панель
 // в малом питании: QML меняет картинку до кадра, с которым панель туда уходит (обои проекта гаснут — AodScreen.qml).
 // NAOMI_AOD_DEEP=секунд — другой срок, для проверок.
-// Кнопки громкости тоже ловит здесь (до программ): volumeKey(+1/−1), при погашенном экране и в AOD — ничего.
+// Кнопки громкости тоже ловит здесь (до программ): volumeKey(+1/−1); при погашенном экране и в AOD — volumeKeyDark
+// (громкость меняется, только если звук идёт; экран не будят).
 // Кнопка питания на включённом экране (powerKey, функция Power button студии NaomiPhone): "lock" — погасить, как
 // без касаний (в AOD, если он включён; по умолчанию), "aod" — в AOD всегда, "off" — выключить, без AOD, "none" —
 // ничего; погашенный экран и AOD она будит всегда.
@@ -46,6 +47,8 @@ class Power : public QObject
     Q_PROPERTY(bool deep READ deep NOTIFY deepChanged)                              // AOD, панель в малом питании
     Q_PROPERTY(qreal brightness READ brightness WRITE setBrightness NOTIFY brightnessChanged)
     Q_PROPERTY(int screenTimeout READ screenTimeout WRITE setScreenTimeout NOTIFY screenTimeoutChanged)
+    // экран не гаснет сам, пока это true (открыта «Камера»); кнопка питания гасит как обычно
+    Q_PROPERTY(bool keepAwake READ keepAwake WRITE setKeepAwake NOTIFY keepAwakeChanged)
     Q_PROPERTY(bool autoBrightness READ autoBrightness WRITE setAutoBrightness NOTIFY autoBrightnessChanged)
     Q_PROPERTY(int ambientLux READ ambientLux WRITE setAmbientLux NOTIFY ambientLuxChanged)
     Q_PROPERTY(QString powerKey READ powerKey WRITE setPowerKey NOTIFY powerKeyChanged)   // lock | aod | off | none
@@ -76,6 +79,8 @@ public:
     void setBrightness(qreal value);                      // рукой (ползунок)
     int screenTimeout() const { return m_timeoutSec; }    // секунд без касаний до гашения (или AOD); 0 — никогда
     void setScreenTimeout(int seconds);
+    bool keepAwake() const { return m_keepAwake; }
+    void setKeepAwake(bool on);
     bool autoBrightness() const { return m_auto; }
     void setAutoBrightness(bool on);
     int ambientLux() const { return m_lux; }              // люкс; −1 — датчик молчит
@@ -99,10 +104,15 @@ signals:
     void watchMotionChanged();
     void brightnessChanged();
     void screenTimeoutChanged();
+    void keepAwakeChanged();
     void autoBrightnessChanged();
     void ambientLuxChanged();
     void powerKeyChanged();
-    void volumeKey(int direction);   // +1 — громче, −1 — тише; при удержании повторяется
+    // +1 — громче, −1 — тише; при удержании повторяется (repeat — повтор от удержания; камера снимает только по
+    // первому нажатию)
+    void volumeKey(int direction, bool repeat);
+    // кнопка громкости при погашенном экране (и в AOD): службе звука — она меняет громкость, только если звук идёт
+    void volumeKeyDark(int direction);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -166,6 +176,7 @@ private:
     QElapsedTimer m_rampClock;
     qreal m_rampTarget = 0, m_rampRate = 0;
     int m_timeoutSec = 60;
+    bool m_keepAwake = false;
     int m_maxBacklight = 1023;
     QTimer m_idle;
     QSettings m_settings;

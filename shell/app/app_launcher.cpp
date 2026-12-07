@@ -1,6 +1,10 @@
 #include "app_launcher.h"
 
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDir>
 #include <QFile>
 #include <QLoggingCategory>
@@ -209,6 +213,24 @@ void AppLauncher::finishClosing()
         return;
     m_closing = Closing::Done;
     emit allClosed();
+}
+
+void AppLauncher::Fullscreen(bool on)
+{
+    if (!calledFromDBus())
+        return;
+    // pid отправителя — у самой шины, без ожидания: главный поток оболочки не встаёт
+    QDBusMessage ask = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+                                                      QStringLiteral("org.freedesktop.DBus"),
+                                                      QStringLiteral("GetConnectionUnixProcessID"));
+    ask << message().service();
+    auto *watch = new QDBusPendingCallWatcher(connection().asyncCall(ask), this);
+    connect(watch, &QDBusPendingCallWatcher::finished, this, [this, on](QDBusPendingCallWatcher *w) {
+        const QDBusPendingReply<uint> pid = *w;
+        w->deleteLater();
+        if (pid.isValid() && pid.value() > 0)
+            emit fullscreenRequested(qint64(pid.value()), on);
+    });
 }
 
 void AppLauncher::stop(qint64 pid)

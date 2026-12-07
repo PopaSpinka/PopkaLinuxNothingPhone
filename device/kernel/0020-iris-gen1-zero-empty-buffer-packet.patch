@@ -1,0 +1,31 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: iris: zero the gen1 empty-buffer packets before sending them
+
+iris_hfi_gen1_queue_input_buffer() builds the HFI_CMD_SESSION_EMPTY_BUFFER
+packet on the stack and fills every field except the last two,
+extradata_buffer and data. The firmware therefore receives whatever was on
+the kernel stack as the address of an extradata buffer. The venus driver
+sends 0 there (pkt_session_etb_encoder()).
+
+On the Nothing Phone (1) (sc7280, firmware vpu20_1v) the encoder resets the
+whole phone, without a single kernel message, the moment the first raw
+frame is queued: S_FMT, REQBUFS, STREAMON on both queues and QBUF of the
+capture buffers all pass, the first QBUF on the output queue never returns.
+The decoder, which sends the compressed variant of the packet, works.
+
+Initialise both variants of the packet to zero.
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -273,8 +273,8 @@
+ 
+ static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ {
+-	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt;
+-	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt;
++	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt = {};
++	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt = {};
+ 
+ 	if (inst->domain == DECODER) {
+ 		com_ip_pkt.shdr.hdr.size = sizeof(struct hfi_session_empty_buffer_compressed_pkt);

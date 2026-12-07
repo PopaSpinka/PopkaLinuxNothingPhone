@@ -51,21 +51,24 @@ Item {
                 }
                 Image {
                     anchors.fill: parent; anchors.margins: 1
-                    source: tile.has && !tile.video && g.rev >= 0 ? naomiGallery.thumb(tile.at) : ""
+                    source: tile.has && g.rev >= 0 ? naomiGallery.thumb(tile.at) : ""
                     sourceSize: Qt.size(384, 384)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
                 }
                 Text {
+                    // видео: значок «пуск» в левом нижнем углу плитки, поверх первого кадра
                     visible: tile.video
-                    anchors.centerIn: parent
+                    anchors.left: parent.left; anchors.bottom: parent.bottom
+                    anchors.leftMargin: 5; anchors.bottomMargin: 3
                     text: "play_arrow"
                     font.family: "Material Symbols Rounded"
-                    font.pixelSize: Math.round(sheet.cell * 0.36)
+                    font.pixelSize: Math.round(sheet.cell * 0.24)
                     font.variableAxes: ({ "FILL": 1, "wght": 400, "opsz": 24 })
                     renderType: Text.NativeRendering
-                    color: Theme.muted
+                    color: Theme.text
+                    style: Text.Outline; styleColor: Qt.rgba(0, 0, 0, 0.45)
                 }
             }
         }

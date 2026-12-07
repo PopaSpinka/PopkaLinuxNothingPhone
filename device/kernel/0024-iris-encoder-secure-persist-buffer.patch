@@ -1,0 +1,256 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: iris: encoder PERSIST buffer in the secure non-pixel stream
+
+In the Android driver (msm_smem.c) the encoder's PERSIST internal buffer
+(HFI type 0x4, BUF_ARP in iris) is always secure: its memory is assigned to
+the secure VM CP_NON_PIXEL (0xb) and mapped through the secure non-pixel
+context bank, below 0x25800000. iris allocates it as an ordinary buffer in
+the main stream; on the Nothing Phone (1) the SoC then resets a few
+milliseconds after the first raw frame is queued.
+
+If the video node has a "video-secure-nonpixel" child with its own "iommus",
+create a platform device for it (as venus does for "video-firmware"),
+allocate the encoder's PERSIST buffer through it and assign the memory to
+CP_NON_PIXEL; take it back before freeing. Without the child node nothing
+changes.
+
+Needs the SMMU patch (page tables of the secure context bank) and the device
+tree patch (the child node).
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -3,6 +3,10 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/dma-mapping.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/iommu.h>
++#include <dt-bindings/firmware/qcom,scm.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+@@ -525,6 +529,83 @@
+ 	}
+ }
+ 
++/*
++ * NAOMI: the encoder's PERSIST buffer (HFI type 0x4, BUF_ARP here) is always
++ * "secure" in the Android driver (msm_smem.c): its memory belongs to the
++ * secure VM CP_NON_PIXEL and it is mapped through the secure non-pixel stream
++ * (SID 0x2184), in the address window below 0x25800000. With an ordinary
++ * buffer the firmware of this phone resets the SoC on the first frame.
++ * Linux must not touch the memory between assign and unassign.
++ */
++static int iris_secure_buffer_assign(struct iris_core *core,
++				     struct iris_buffer *buffer, bool give)
++{
++	struct qcom_scm_vmperm dst;
++	phys_addr_t phys;
++	u64 src;
++
++	phys = iommu_iova_to_phys(iommu_get_domain_for_dev(core->sec_dev),
++				  buffer->device_addr);
++	if (!phys)
++		return -EINVAL;
++
++	if (give) {
++		src = BIT_ULL(QCOM_SCM_VMID_HLOS);
++		dst.vmid = QCOM_SCM_VMID_CP_NON_PIXEL;
++		dst.perm = QCOM_SCM_PERM_RW;
++	} else {
++		src = BIT_ULL(QCOM_SCM_VMID_CP_NON_PIXEL);
++		dst.vmid = QCOM_SCM_VMID_HLOS;
++		dst.perm = QCOM_SCM_PERM_RWX;
++	}
++
++	return qcom_scm_assign_mem(phys, PAGE_ALIGN(buffer->buffer_size), &src,
++				   &dst, 1);
++}
++
++static int iris_secure_buffer_alloc(struct iris_core *core,
++				    struct iris_buffer *buffer)
++{
++	size_t size = PAGE_ALIGN(buffer->buffer_size);
++	int ret;
++
++	buffer->dma_attrs = DMA_ATTR_FORCE_CONTIGUOUS;
++	buffer->kvaddr = dma_alloc_attrs(core->sec_dev, size, &buffer->device_addr,
++					 GFP_KERNEL, buffer->dma_attrs);
++	if (!buffer->kvaddr)
++		return -ENOMEM;
++
++	ret = iris_secure_buffer_assign(core, buffer, true);
++	if (ret) {
++		dev_err(core->dev, "NAOMI: secure buffer assign failed: %d\n", ret);
++		dma_free_attrs(core->sec_dev, size, buffer->kvaddr,
++			       buffer->device_addr, buffer->dma_attrs);
++		return ret;
++	}
++
++	buffer->secure = true;
++	dev_info(core->dev, "NAOMI: secure persist buffer: iova %pad size 0x%zx\n",
++		 &buffer->device_addr, size);
++
++	return 0;
++}
++
++static void iris_secure_buffer_free(struct iris_core *core,
++				    struct iris_buffer *buffer)
++{
++	int ret;
++
++	ret = iris_secure_buffer_assign(core, buffer, false);
++	if (ret) {
++		/* Still owned by the secure VM: leak it rather than crash. */
++		dev_err(core->dev, "NAOMI: secure buffer unassign failed: %d, leaked\n", ret);
++		return;
++	}
++
++	dma_free_attrs(core->sec_dev, PAGE_ALIGN(buffer->buffer_size),
++		       buffer->kvaddr, buffer->device_addr, buffer->dma_attrs);
++}
++
+ static int iris_create_internal_buffer(struct iris_inst *inst,
+ 				       enum iris_buffer_type buffer_type, u32 index)
+ {
+@@ -545,6 +626,17 @@
+ 	buffer->buffer_size = buffers->size;
+ 	buffer->dma_attrs = DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING;
+ 
++	if (core->sec_dev && inst->domain == ENCODER && buffer_type == BUF_ARP) {
++		int ret = iris_secure_buffer_alloc(core, buffer);
++
++		if (ret) {
++			kfree(buffer);
++			return ret;
++		}
++		list_add_tail(&buffer->list, &buffers->list);
++		return 0;
++	}
++
+ 	buffer->kvaddr = dma_alloc_attrs(core->dev, buffer->buffer_size,
+ 					 &buffer->device_addr, GFP_KERNEL, buffer->dma_attrs);
+ 	if (!buffer->kvaddr) {
+@@ -685,8 +777,11 @@
+ 	struct iris_core *core = inst->core;
+ 
+ 	list_del(&buffer->list);
+-	dma_free_attrs(core->dev, buffer->buffer_size, buffer->kvaddr,
+-		       buffer->device_addr, buffer->dma_attrs);
++	if (buffer->secure)
++		iris_secure_buffer_free(core, buffer);
++	else
++		dma_free_attrs(core->dev, buffer->buffer_size, buffer->kvaddr,
++			       buffer->device_addr, buffer->dma_attrs);
+ 	kfree(buffer);
+ 
+ 	return 0;
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -99,6 +99,7 @@
+ 	u32				flags; /* V4L2_BUF_FLAG_* */
+ 	u64				timestamp;
+ 	enum iris_buffer_attributes	attr;
++	bool				secure; /* NAOMI: memory given to the secure VM */
+ };
+ 
+ struct iris_buffers {
+--- a/drivers/media/platform/qcom/iris/iris_core.h
++++ b/drivers/media/platform/qcom/iris/iris_core.h
+@@ -81,6 +81,7 @@
+ 
+ struct iris_core {
+ 	struct device				*dev;
++	struct device				*sec_dev; /* NAOMI: secure non-pixel stream */
+ 	void __iomem				*reg_base;
+ 	int					irq;
+ 	struct v4l2_device			v4l2_dev;
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -5,7 +5,11 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/interconnect.h>
++#include <linux/iommu.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_device.h>
++#include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+ #include <linux/pm_runtime.h>
+@@ -192,6 +196,51 @@
+ 	return ret;
+ }
+ 
++/*
++ * NAOMI: second stream of the video block, "secure non-pixel" (SID 0x2184).
++ * It is a child node of the video node with its own "iommus"; a small platform
++ * device is made for it (as venus does for "video-firmware"), so that the DMA
++ * layer gives it its own context bank. The address limit keeps its buffers
++ * below 0x25800000, the window the firmware was told about
++ * (qcom_scm_mem_protect_video_var). No node - nothing changes.
++ */
++#define IRIS_SEC_NONPIXEL_LIMIT		0x257fffffULL
++
++static void iris_init_secure_dev(struct iris_core *core)
++{
++	struct platform_device_info info;
++	struct platform_device *pdev;
++	struct device_node *np;
++
++	np = of_get_child_by_name(core->dev->of_node, "video-secure-nonpixel");
++	if (!np)
++		return;
++
++	memset(&info, 0, sizeof(info));
++	info.fwnode = of_fwnode_handle(np);
++	info.parent = core->dev;
++	info.name = np->name;
++	info.dma_mask = IRIS_SEC_NONPIXEL_LIMIT;
++
++	pdev = platform_device_register_full(&info);
++	if (IS_ERR(pdev)) {
++		of_node_put(np);
++		return;
++	}
++
++	pdev->dev.of_node = np;
++
++	if (of_dma_configure(&pdev->dev, np, true) ||
++	    !iommu_get_domain_for_dev(&pdev->dev)) {
++		dev_warn(core->dev, "NAOMI: secure stream not usable\n");
++		platform_device_unregister(pdev);
++		return;
++	}
++
++	core->sec_dev = &pdev->dev;
++	dev_info(core->dev, "NAOMI: secure non-pixel stream ready\n");
++}
++
+ static void iris_remove(struct platform_device *pdev)
+ {
+ 	struct iris_core *core;
+@@ -202,6 +251,11 @@
+ 
+ 	iris_core_deinit(core);
+ 
++	if (core->sec_dev) {
++		platform_device_unregister(to_platform_device(core->sec_dev));
++		core->sec_dev = NULL;
++	}
++
+ 	video_unregister_device(core->vdev_dec);
+ 	video_unregister_device(core->vdev_enc);
+ 
+@@ -296,6 +350,8 @@
+ 	dma_set_max_seg_size(&pdev->dev, DMA_BIT_MASK(32));
+ 	dma_set_seg_boundary(&pdev->dev, DMA_BIT_MASK(32));
+ 
++	iris_init_secure_dev(core);
++
+ 	pm_runtime_set_autosuspend_delay(core->dev, AUTOSUSPEND_DELAY_VALUE);
+ 	pm_runtime_use_autosuspend(core->dev);
+ 	ret = devm_pm_runtime_enable(core->dev);

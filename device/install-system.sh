@@ -28,6 +28,7 @@ install -D -m 644 "$HERE/72-naomi-spacewar-haptics.rules" /etc/udev/rules.d/72-n
 install -D -m 644 "$HERE/90-naomi-backlight.rules" /etc/udev/rules.d/90-naomi-backlight.rules
 install -D -m 644 "$HERE/91-naomi-spacewar-audio.rules" /etc/udev/rules.d/91-naomi-spacewar-audio.rules
 install -D -m 644 "$HERE/90-naomi-logind.conf" /etc/systemd/logind.conf.d/90-naomi.conf
+install -D -m 644 "$HERE/90-naomi-iio-restart.conf" /etc/systemd/system/iio-sensor-proxy.service.d/90-naomi-restart.conf
 udevadm control --reload
 udevadm trigger --action=add --subsystem-match=backlight
 udevadm trigger --settle --action=change --subsystem-match=sound --attr-match=id=NP1
@@ -41,6 +42,7 @@ systemctl daemon-reload
 systemctl reload dbus 2>/dev/null || systemctl reload dbus-broker 2>/dev/null || true
 systemctl kill -s HUP systemd-logind 2>/dev/null || true
 systemctl enable naomid.service naomi-update-check.service >/dev/null 2>&1
+systemctl start iio-sensor-proxy.service 2>/dev/null || true   # упала — поднять (90-naomi-iio-restart.conf)
 systemctl restart naomid.service
 trap - EXIT
 echo "naomid: $(systemctl is-active naomid)"

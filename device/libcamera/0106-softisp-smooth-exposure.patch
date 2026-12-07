@@ -1,0 +1,130 @@
+Плавная экспозиция в программной обработке (naomi, 6 декабря 2026). docs/CAMERA.md.
+
+Статистика кадра считается раз в 4 кадра (SwStatsCpu::kStatPerNumFrames), и AGC применял
+новую выдержку и усиление одним скачком: яркость шла ступеньками ~7 раз в секунду (замер на
+фронтальной: усиление менялось только на кадрах 6, 10, 14, 18…). Теперь шаг AGC делится на
+4 равных по яркости части, по одной на кадр; последняя ложится точно в цель до следующей
+статистики. Работы не прибавляется: статистика по-прежнему раз в 4 кадра. Первые 10
+решений AGC (запуск) применяются сразу, как раньше.
+
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "agc.h"
+ 
++#include <cmath>
++
+ #include <libcamera/base/log.h>
+ 
+ #include <libipa/histogram.h>
+@@ -19,6 +21,12 @@
+ 
+ namespace {
+ 
++/*
++ * Statistics come once every this many frames: SwStatsCpu::kStatPerNumFrames
++ * (swstats_cpu.h, which the IPA cannot include). Keep the two equal.
++ */
++constexpr unsigned int kStatPeriod = 4;
++
+ class AgcTraits : public AgcMeanLuminance::Traits
+ {
+ public:
+@@ -58,6 +66,9 @@
+ 
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
++	step_ = 0;
++	updates_ = 0;
++
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+@@ -94,15 +105,61 @@
+ 
+ 		Histogram yHist({ histogram.begin() + blackLevelHistIdx, histogram.end() });
+ 
++		/* What is being sent to the sensor now: start of the next ramp. */
++		agc::ActiveState &state = context.activeState.agc;
++		fromExposure_ = state.automatic.exposure;
++		fromGain_ = state.automatic.gain;
++
+ 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {{
+ 			.traits = AgcTraits(yHist),
+ 			.yHist = yHist,
+ 			.exposure = frameContext.sensor.exposure,
+ 			.gain = frameContext.sensor.gain,
+ 		}}, metadata);
++
++		toExposure_ = state.automatic.exposure;
++		toGain_ = state.automatic.gain;
++		step_ = 0;
++
++		/*
++		 * At start-up the AGC converges as fast as it can: apply the
++		 * result directly. kNumStartupFrames in agc_mean_luminance.cpp.
++		 */
++		if (++updates_ <= 10 || fromExposure_ <= 0 || fromGain_ <= 0)
++			step_ = kStatPeriod;
++		else
++			stepTowardsTarget(state);
+ 	} else {
+ 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
++		stepTowardsTarget(context.activeState.agc);
+ 	}
++}
++
++/*
++ * Move exposure time and gain one frame further from the previous value to the
++ * AGC target. Steps are equal in brightness (geometric), N steps per statistics
++ * period, so the last step lands on the target before the next statistics.
++ */
++void Agc::stepTowardsTarget(agc::ActiveState &state)
++{
++	constexpr unsigned int kSteps = kStatPeriod;
++
++	if (step_ >= kSteps)
++		return;
++
++	step_++;
++	if (step_ == kSteps) {
++		state.automatic.exposure = toExposure_;
++		state.automatic.gain = toGain_;
++		return;
++	}
++
++	double t = static_cast<double>(step_) / kSteps;
++	double exposure = fromExposure_ * std::pow(toExposure_ / fromExposure_, t);
++	double gain = fromGain_ * std::pow(toGain_ / fromGain_, t);
++
++	state.automatic.exposure = std::max<uint32_t>(1, std::lround(exposure));
++	state.automatic.gain = gain;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -34,7 +34,22 @@
+ 		     ControlList &metadata) override;
+ 
+ private:
++	void stepTowardsTarget(agc::ActiveState &state);
++
+ 	AgcAlgorithm agc_;
++
++	/*
++	 * Smooth exposure (naomi): statistics come only every
++	 * SwStatsCpu::kStatPerNumFrames (kStatPeriod) frames, so the AGC result is spread
++	 * over the frames until the next statistics instead of being applied
++	 * in one jump.
++	 */
++	double fromExposure_ = 0;
++	double fromGain_ = 0;
++	double toExposure_ = 0;
++	double toGain_ = 0;
++	unsigned int step_ = 0;
++	unsigned int updates_ = 0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */

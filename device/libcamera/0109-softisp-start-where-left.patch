@@ -1,0 +1,596 @@
+Запуск камеры без прыжков (naomi, 7 декабря 2026). docs/CAMERA.md, «Запуск без прыжков».
+
+Каждый запуск камеры начинался «с нуля», и первые 1–3 секунды картинка прыгала: тёмная вспышка,
+перелёт яркости, цвет плыл от зеленоватого к обычному, объектив уходил в размытие и искал фокус.
+Причины найдены замером первых кадров (яркость и цвет каждого кадра, журнал записи в датчик):
+
+1. AGC начинал с выдуманных значений (выдержка по умолчанию, наименьшее усиление) и первым делом
+   записывал их в датчик, хотя датчик ещё держал настройки прошлого раза. Кадр 4 выходил почти чёрным
+   (основная: яркость 105 → 17 → 192), а он же шёл в статистику — и AGC улетал в другую сторону.
+   Теперь AGC начинает с того, что стоит в датчике (start() получает его выдержку и усиление), и до
+   первого замера ничего в датчик не пишет.
+2. Первый кадр обрабатывался с параметрами по умолчанию (без гаммы и уровня чёрного — вдвое темнее на
+   экране; сырой кадр датчика при этом обычный): параметры кадра считаются уже после того, как кадр
+   ушёл в обработку. Теперь параметры первого кадра считаются в start().
+3. Баланс белого начинал с нейтрального и шёл к цели по 20 % за замер (замер раз в 4 кадра): 2–3
+   секунды плывущего цвета. Теперь начинает с результата прошлого сеанса этой камеры, а первые три
+   замера (пока запускается AGC) принимает целиком.
+4. Автофокус при каждом запуске уводил объектив в дальний конец хода (там ничего не резко), ждал там
+   экспозицию и проходил поиск. Теперь сеанс, который закончился наведённым в непрерывном режиме,
+   продолжается: объектив ставится на прежнее место до первого кадра, прежняя резкость — мерка для
+   слежения. Та же сцена — объектив не двигается; другая — слежение это видит и ищет заново, по тому же
+   правилу, что и при смене сцены в открытой камере.
+   Нечего продолжать (первый запуск, прошлый раз фокус был по касанию) — поиск, но пока запускается
+   экспозиция, объектив ждёт там, где резко (прежнее место или бесконечность), а не в дальнем конце.
+5. Свет сильно изменился, пока камера была закрыта (датчик оставлен в 28 раз темнее нужного): яркость
+   17 → 203 → 111 за 1,5 с. Гистограмма яркости — 64 ступени, цель — около 10-й; у кадра темнее цели
+   больше чем в 8 раз почти все точки в первой ступени и считаются нулём: оценка завышена, дальше
+   пересвет и медленный возврат. Теперь один замер поднимает экспозицию не больше чем в 8 раз.
+6. Привод объектива выключается, когда камера закрыта, а куда драйвер ставит объектив при включении —
+   его дело (сверхширокая, DW9800W: не туда, куда записано в настройке, — картинка на пятую часть
+   мутнее). Ядро не передаёт драйверу настройку, если её число не изменилось, поэтому «поставь на
+   прежнее место» ничего не двигало, и слежение сразу искало фокус заново. Теперь первая запись
+   после включения питания — настоящая (сначала соседнее положение, потом нужное).
+
+diff --git a/include/libcamera/internal/camera_lens.h b/include/libcamera/internal/camera_lens.h
+index 5e85540..14b20c3 100644
+--- a/include/libcamera/internal/camera_lens.h
++++ b/include/libcamera/internal/camera_lens.h
+@@ -48,6 +48,8 @@ private:
+ 	const MediaEntity *entity_;
+ 	std::unique_ptr<V4L2Subdevice> subdev_;
+ 	UniqueFD fd_;
++	/* naomi: false after a power-up, until the first position is written */
++	bool positionKnown_ = false;
+ 
+ 	std::string model_;
+ };
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index 99bf98a..2ff57e6 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -76,7 +76,7 @@ public:
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+ 			  const ControlList &sensorControls);
+ 
+-	int start();
++	int start(const ControlList &sensorControls);
+ 	void stop();
+ 
+ 	void queueRequest(const uint32_t frame, const ControlList &controls);
+diff --git a/include/libcamera/ipa/softisp.mojom b/include/libcamera/ipa/softisp.mojom
+index a5cf24c..0beb03c 100644
+--- a/include/libcamera/ipa/softisp.mojom
++++ b/include/libcamera/ipa/softisp.mojom
+@@ -24,7 +24,11 @@ interface IPASoftIspInterface {
+ 		    libcamera.ControlInfoMap ipaControls,
+ 		    bool ccmEnabled, bool lscEnabled,
+ 		    libcamera.SizeRange sizeLimits);
+-	start() => (int32 ret);
++	/*
++	 * naomi: sensorControls are the exposure and gain the sensor holds when
++	 * the stream starts; the AGC carries on from them.
++	 */
++	start(libcamera.ControlList sensorControls) => (int32 ret);
+ 	stop();
+ 	configure(IPAConfigInfo configInfo)
+ 		=> (int32 ret, libcamera.ControlInfoMap ipaControls);
+diff --git a/src/ipa/libipa/agc.h b/src/ipa/libipa/agc.h
+index 342619a..99891f6 100644
+--- a/src/ipa/libipa/agc.h
++++ b/src/ipa/libipa/agc.h
+@@ -159,6 +159,13 @@ public:
+ 			impl->setFramesPerUpdate(frames);
+ 	}
+ 
++	/* naomi: see AgcMeanLuminance::calculateNewEv() (mean luminance only). */
++	void setMaxGainStep(double step)
++	{
++		if (auto *impl = std::get_if<AgcMeanLuminance>(&impl_))
++			impl->setMaxGainStep(step);
++	}
++
+ private:
+ 	void processFrameDuration(const agc::Session &session,
+ 				  agc::FrameContext &frameContext,
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index 561b8b5..c67f506 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -750,6 +750,18 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 	double gain = estimateInitialGain(params.traits, yTarget);
+ 	gain = constraintClampGain(params, gain);
+ 
++	/*
++	 * naomi: a frame much darker than the target cannot be measured. With
++	 * a coarse histogram most of its pixels sit in the first bin and count
++	 * as zero: the estimate comes out too high, the next frames are
++	 * overexposed, and coming back from there is slow (measured on Nothing
++	 * Phone (1), sensor left 28 times too dark: screen 17 -> 203 -> 111 in
++	 * 1.5 s). Such a frame only says "at least this much more": take a
++	 * limited step and measure again.
++	 */
++	if (maxGainStep_ > 0.0)
++		gain = std::min(gain, maxGainStep_);
++
+ 	/*
+ 	 * We don't check whether we're already close to the target, because
+ 	 * even if the effective exposure value is the same as the last frame's
+diff --git a/src/ipa/libipa/agc_mean_luminance.h b/src/ipa/libipa/agc_mean_luminance.h
+index 7f06ffc..0cef4eb 100644
+--- a/src/ipa/libipa/agc_mean_luminance.h
++++ b/src/ipa/libipa/agc_mean_luminance.h
+@@ -78,6 +78,7 @@ public:
+ 	[[nodiscard]] Result calculateNewEv(const Params &params);
+ 
+ 	void setFramesPerUpdate(unsigned int frames);
++	void setMaxGainStep(double step) { maxGainStep_ = step; }
+ 
+ 	double effectiveYTarget(double lux, double exposureCompensation) const;
+ 
+@@ -95,6 +96,8 @@ private:
+ 	Pwl relativeLuminanceTarget_;
+ 	uint64_t frameCount_;
+ 	unsigned int framesPerUpdate_ = 1;
++	/* naomi: most one statistics may raise the exposure value by; 0: no limit */
++	double maxGainStep_ = 0.0;
+ 
+ 	std::vector<AgcConstraint> additionalConstraints_;
+ 	std::map<int32_t, std::vector<AgcConstraint>> constraintModes_;
+diff --git a/src/ipa/libipa/awb.cpp b/src/ipa/libipa/awb.cpp
+index 3b95fec..bc51507 100644
+--- a/src/ipa/libipa/awb.cpp
++++ b/src/ipa/libipa/awb.cpp
+@@ -379,8 +379,19 @@ void AwbAlgorithmBase::process(awb::ActiveState &state,
+ 	 */
+ 	awbResult.gains = awbResult.gains.clamp(gainMin_, gainMax_);
+ 
+-	/* Smooth color gains adjustments. */
++	/*
++	 * Smooth color gains adjustments.
++	 *
++	 * naomi: not when the stream starts. The gains the session starts
++	 * with are a guess (neutral, or those of the previous session); the
++	 * first measurements are better, and creeping towards them at 0.2
++	 * per statistics shows as two to three seconds of drifting colour.
++	 */
+ 	double speed = 0.2;
++	if (converge_) {
++		converge_--;
++		speed = 1.0;
++	}
+ 	double ct = awbResult.colourTemperature;
+ 	ct = ct * speed + state.automatic.colourTemperature * (1 - speed);
+ 
+diff --git a/src/ipa/libipa/awb.h b/src/ipa/libipa/awb.h
+index 9952556..ffe3f90 100644
+--- a/src/ipa/libipa/awb.h
++++ b/src/ipa/libipa/awb.h
+@@ -84,6 +84,12 @@ public:
+ 		     const AwbStats &stats, unsigned int lux,
+ 		     ControlList &metadata);
+ 
++	/*
++	 * naomi: take the next \a updates measurements as they are, without
++	 * smoothing (start of a stream).
++	 */
++	void convergeFor(unsigned int updates) { converge_ = updates; }
++
+ protected:
+ 	AwbAlgorithmBase() = default;
+ 
+@@ -107,6 +113,7 @@ private:
+ 	const ModeConfig *currentMode_ = nullptr;
+ 	std::unique_ptr<AwbImplementation> impl_;
+ 	bool bayes_ = false;
++	unsigned int converge_ = 0;
+ };
+ 
+ template<typename Q>
+diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
+index 87ef098..63417d2 100644
+--- a/src/ipa/softisp/algorithms/af.cpp
++++ b/src/ipa/softisp/algorithms/af.cpp
+@@ -197,8 +197,47 @@ int Af::configure(IPAContext &context,
+ 	continuous_ = true;
+ 	metering_ = controls::AfMeteringAuto;
+ 	windowZones_ = 0;
+-	position_ = infinity_;
+-	startScan(context, 0);
++
++	/*
++	 * naomi (2026-12-07): every start used to send the lens to the far
++	 * end (where nothing is sharp), keep it there while the exposure
++	 * settled, and scan: half a second of blur and a focus sweep each
++	 * time the camera opened, also when it was pointed at the very same
++	 * scene it had just focused on.
++	 *
++	 * Closing and opening the camera is no reason to focus again; a
++	 * changed scene is. So a session that ended focused in continuous
++	 * mode is carried on: the lens is put back where it was, and the
++	 * sharpness it had there is the reference watch() compares with. Same
++	 * scene: the picture is sharp from the first frame and the lens does
++	 * not move. Different scene: watch() sees it and scans, by the same
++	 * rule as when the scene changes while the camera is open.
++	 */
++	if (remembered_ && lastFom_ > 0.0) {
++		position_ = std::clamp(lastPosition_, min_, max_);
++		moveTo(context, 0, position_);
++		zones_ = centreZones();
++		fullScan_ = false;
++		state_ = lastState_;
++		refFom_ = lastFom_;
++		prevFom_ = 0.0;
++		changed_ = 0;
++		LOG(IPASoftAf, Debug)
++			<< "Carrying on at " << position_ << ", sharpness " << refFom_;
++		scanAtStart_ = false;
++	} else {
++		/*
++		 * Nothing to carry on from: a scan it is. While the exposure
++		 * settles the lens waits where the picture is most likely
++		 * sharp (where it last focused, else infinity), not at the
++		 * far end of the scan.
++		 */
++		position_ = remembered_ ? std::clamp(lastPosition_, min_, max_) : infinity_;
++		moveTo(context, 0, position_);
++		scan_.clear();
++		state_ = State::Scanning;
++		scanAtStart_ = true;
++	}
+ 	movedAt_ = kStartupFrames;
+ 
+ 	return 0;
+@@ -224,6 +263,7 @@ void Af::moveTo(IPAContext &context, uint32_t frame, int32_t position)
+ 
+ void Af::startScan(IPAContext &context, uint32_t frame)
+ {
++	scanAtStart_ = false;
+ 	scan_.clear();
+ 	zones_ = metering_ == controls::AfMeteringWindows && windowZones_ ? windowZones_ : centreZones();
+ 	fullScan_ = !continuous_ && zones_ == windowZones_;
+@@ -444,6 +484,13 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 	if (state_ == State::Idle || state_ == State::Manual)
+ 		return;
+ 
++	/* The scan put off in configure(); a trigger or mode change starts its own */
++	if (scanAtStart_) {
++		if (frame >= kStartupFrames)
++			startScan(context, frame);
++		return;
++	}
++
+ 	/*
+ 	 * Only fresh statistics, of a frame exposed after the lens got where
+ 	 * it was sent: the others repeat the last statistics, or show the lens
+@@ -498,6 +545,17 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 	default:
+ 		break;
+ 	}
++
++	/*
++	 * For the next session, see configure(). The reference sharpness only
++	 * means something for the zones continuous mode looks at.
++	 */
++	if (state_ == State::Focused || state_ == State::Failed) {
++		remembered_ = true;
++		lastState_ = state_;
++		lastPosition_ = position_;
++		lastFom_ = continuous_ && zones_ == centreZones() ? refFom_ : 0.0;
++	}
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Af, "Af")
+diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
+index b039276..57b31df 100644
+--- a/src/ipa/softisp/algorithms/af.h
++++ b/src/ipa/softisp/algorithms/af.h
+@@ -85,6 +85,18 @@ private:
+ 	double prevFom_ = 0.0;
+ 	unsigned int changed_ = 0;
+ 	unsigned int cooldown_ = 0;
++
++	/*
++	 * naomi: where the previous session of this camera left the lens, and
++	 * how sharp the picture was there (0: not known, e.g. focus on a
++	 * window). The next session starts from it. See configure().
++	 */
++	bool remembered_ = false;
++	/* A scan is due once the exposure has settled (kStartupFrames) */
++	bool scanAtStart_ = false;
++	State lastState_ = State::Idle;
++	int32_t lastPosition_ = 0;
++	double lastFom_ = 0.0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index 9516972..2a8890d 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -27,6 +27,13 @@ namespace {
+  */
+ constexpr unsigned int kStatPeriod = 4;
+ 
++/*
++ * naomi: the luminance histogram has 64 bins (SwIspStats::kYHistogramSize) and
++ * the target is around bin 10. A frame more than 8 times too dark has its mean
++ * near one bin: too coarse to tell how much more it needs.
++ */
++constexpr double kMaxGainStep = 8.0;
++
+ class AgcTraits : public AgcMeanLuminance::Traits
+ {
+ public:
+@@ -69,6 +76,7 @@ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &co
+ 	step_ = 0;
+ 	updates_ = 0;
+ 	agc_.setFramesPerUpdate(kStatPeriod);
++	agc_.setMaxGainStep(kMaxGainStep);
+ 
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+diff --git a/src/ipa/softisp/algorithms/awb.cpp b/src/ipa/softisp/algorithms/awb.cpp
+index fb9bcb0..b088500 100644
+--- a/src/ipa/softisp/algorithms/awb.cpp
++++ b/src/ipa/softisp/algorithms/awb.cpp
+@@ -24,6 +24,12 @@ namespace ipa::softisp::algorithms {
+  */
+ static constexpr unsigned int kDefaultLux = 500;
+ 
++/*
++ * naomi: statistics taken as they are when a stream starts. The AGC starts up
++ * over 10 frames (kNumStartupFrames), statistics come every fourth frame.
++ */
++static constexpr unsigned int kStartupUpdates = 3;
++
+ class SoftIspAwbStats final : public AwbStats
+ {
+ public:
+@@ -84,7 +90,20 @@ int Awb::init(IPAContext &context, const ValueNode &tuningData)
+ int Awb::configure(IPAContext &context,
+ 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	return awbAlgo_.configure(context.activeState.awb);
++	int ret = awbAlgo_.configure(context.activeState.awb);
++	if (ret)
++		return ret;
++
++	/*
++	 * naomi: carry on from the previous session, and let the first
++	 * measurements (as many as the AGC takes to start up) through as they
++	 * are. See AwbAlgorithmBase::process().
++	 */
++	if (last_)
++		context.activeState.awb.automatic = *last_;
++	awbAlgo_.convergeFor(kStartupUpdates);
++
++	return 0;
+ }
+ 
+ /**
+@@ -161,6 +180,9 @@ void Awb::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+ 
+ 	awbAlgo_.process(context.activeState.awb, frameContext.awb, awbStats,
+ 			 kDefaultLux, metadata);
++
++	if (awbStats.valid())
++		last_ = context.activeState.awb.automatic;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Awb, "Awb")
+diff --git a/src/ipa/softisp/algorithms/awb.h b/src/ipa/softisp/algorithms/awb.h
+index c92bdbf..060ca3b 100644
+--- a/src/ipa/softisp/algorithms/awb.h
++++ b/src/ipa/softisp/algorithms/awb.h
+@@ -7,6 +7,8 @@
+ 
+ #pragma once
+ 
++#include <optional>
++
+ #include <libcamera/controls.h>
+ 
+ #include "libcamera/internal/software_isp/debayer_params.h"
+@@ -57,6 +59,12 @@ private:
+ 	 * reasonable.
+ 	 */
+ 	AwbAlgorithm<UQ<2, 8>> awbAlgo_;
++
++	/*
++	 * naomi: the result of the previous session of this camera. The next
++	 * one starts with it instead of neutral gains.
++	 */
++	std::optional<ipa::awb::Context> last_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index 64f4a3c..e8312ab 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -5,7 +5,9 @@
+  * Software ISP Image Processing Algorithm module
+  */
+ 
++#include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <stdint.h>
+ #include <sys/mman.h>
+ 
+@@ -64,7 +66,7 @@ public:
+ 	int configure(const IPAConfigInfo &configInfo,
+ 		      ControlInfoMap *ipaControls) override;
+ 
+-	int start() override;
++	int start(const ControlList &sensorControls) override;
+ 	void stop() override;
+ 
+ 	void queueRequest(const uint32_t frame, const ControlList &controls) override;
+@@ -254,8 +256,69 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
+ 	return 0;
+ }
+ 
+-int IPASoftIsp::start()
++/*
++ * naomi (2026-12-07): start where the camera was left.
++ *
++ * Every start used to begin from invented values: the AGC from the default
++ * exposure and the minimum gain, which were then written to the sensor (on
++ * Nothing Phone (1) frame 4 came out nearly black and, being a statistics
++ * frame, sent the AGC to the opposite end); the first frame was debayered
++ * with the default parameters (no gamma, no black level), because the
++ * parameters of a frame are computed after the frame is handed to the
++ * debayer; the lens went to the far end of its travel.
++ *
++ * The sensor still holds the exposure and gain of the previous session, and
++ * shows them from the first frame: they are the best guess there is, so the
++ * AGC starts from them and writes nothing until it has measured a frame. The
++ * debayer parameters of the first frame are computed here, and the lens is
++ * sent to its starting position before the first frame is processed.
++ */
++int IPASoftIsp::start(const ControlList &sensorControls)
+ {
++	if (sensorControls.contains(V4L2_CID_EXPOSURE) &&
++	    sensorControls.contains(V4L2_CID_ANALOGUE_GAIN)) {
++		auto [exposure, gain] =
++			agc::extractControls(sensorControls, context_.camHelper.get());
++		const agc::Session &session = context_.configuration.agc;
++		agc::ActiveState &state = context_.activeState.agc;
++
++		if (exposure > 0 && gain > 0 && session.lineDuration > 0s) {
++			const double minLines = session.minExposureTime / session.lineDuration;
++			const double maxLines = session.maxExposureTime / session.lineDuration;
++
++			state.automatic.exposure =
++				std::lround(std::clamp<double>(exposure, minLines, maxLines));
++			state.automatic.gain =
++				std::clamp<double>(gain, session.minAnalogueGain,
++						   session.maxAnalogueGain);
++
++			LOG(IPASoftIsp, Debug)
++				<< "Starting from the sensor's exposure " << state.automatic.exposure
++				<< " lines, gain " << state.automatic.gain;
++		}
++	}
++
++	/* The parameters of the first frame, as computeParams() makes them. */
++	{
++		IPAFrameContext frameContext{};
++		ControlList none(controls::controls);
++
++		context_.activeState.combinedMatrix = Matrix<float, 3, 3>::identity();
++		for (const auto &algo : algorithms())
++			algo->queueRequest(context_, 0, frameContext, none);
++		for (const auto &algo : algorithms())
++			algo->prepare(context_, 0, frameContext, params_);
++		params_->combinedMatrix = context_.activeState.combinedMatrix;
++	}
++
++	auto &af = context_.activeState.af;
++	if (af.available && af.pending) {
++		ControlList ctrls(context_.sensorControls);
++		ctrls.set(V4L2_CID_FOCUS_ABSOLUTE, af.position);
++		af.pending = false;
++		setSensorControls.emit(ctrls);
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/src/libcamera/camera_lens.cpp b/src/libcamera/camera_lens.cpp
+index 9a1acd7..06af162 100644
+--- a/src/libcamera/camera_lens.cpp
++++ b/src/libcamera/camera_lens.cpp
+@@ -123,6 +123,8 @@ int CameraLens::open()
+ 		return ret;
+ 	}
+ 
++	positionKnown_ = false;
++
+ 	return 0;
+ }
+ 
+@@ -162,6 +164,23 @@ int CameraLens::setFocusPosition(int32_t position)
+ 
+ 	struct v4l2_control ctrl = {};
+ 	ctrl.id = V4L2_CID_FOCUS_ABSOLUTE;
++
++	/*
++	 * naomi (2026-12-07): the driver powered the lens down when the node
++	 * was closed, and where it puts the lens when powered up again is its
++	 * own business (measured on Nothing Phone (1), dw9800w: not where the
++	 * control says - the picture was a fifth less sharp than at that
++	 * position). The kernel does not pass a control on to the driver when
++	 * its value has not changed, so asking for the position the control
++	 * already holds moves nothing. Make the first write after a power-up a
++	 * real one: write the neighbouring position first.
++	 */
++	if (!positionKnown_) {
++		ctrl.value = position > 0 ? position - 1 : position + 1;
++		::ioctl(fd_.get(), VIDIOC_S_CTRL, &ctrl);
++		positionKnown_ = true;
++	}
++
+ 	ctrl.value = position;
+ 
+ 	if (::ioctl(fd_.get(), VIDIOC_S_CTRL, &ctrl) < 0) {
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 5cf2479..ec78e3d 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1157,8 +1157,12 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ 	 * metadata said), and the AGC, judging frames by the wrong exposure,
+ 	 * overshot and swung. Now they are only queued and written at the end
+ 	 * of each raw frame (imageBufferReady()), like on a frame start event.
++	 *
++	 * A list with the lens position alone (sent when the stream starts)
++	 * is no entry for the sensor's queue.
+ 	 */
+-	delayedCtrls_->push(sensorOnly);
++	if (!sensorOnly.empty())
++		delayedCtrls_->push(sensorOnly);
+ }
+ 
+ /* Retrieve all source pads connected to a sink pad through active routes. */
+@@ -1836,7 +1840,8 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		if (data->converter_)
+ 			ret = data->converter_->start();
+ 		else if (data->swIsp_)
+-			ret = data->swIsp_->start();
++			/* naomi: what the sensor holds now, read by reset() above */
++			ret = data->swIsp_->start(data->delayedCtrls_->get(0));
+ 		else
+ 			ret = 0;
+ 
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index bcb736e..451f70a 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -437,14 +437,23 @@ int SoftwareIsp::queueBuffers(uint32_t frame, FrameBuffer *input,
+ 
+ /**
+  * \brief Starts the Software ISP streaming operation
++ * \param[in] sensorControls The exposure and gain the sensor starts with
+  * \return 0 on success, any other value indicates an error
+  */
+-int SoftwareIsp::start()
++int SoftwareIsp::start(const ControlList &sensorControls)
+ {
+-	int ret = ipa_->start();
++	int ret = ipa_->start(sensorControls);
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * naomi: process() hands a frame to the debayer with the parameters
++	 * computed for the frame before it. The first frame has none before
++	 * it and was debayered with the defaults (no gamma, no black level:
++	 * half as bright on screen). The IPA computes them in start().
++	 */
++	debayerParams_ = *sharedParams_;
++
+ 	ispWorkerThread_.start();
+ 
+ 	return debayer_->invokeMethod(&Debayer::start,

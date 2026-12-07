@@ -5,12 +5,16 @@
 #   tools/libcamera build    — собрать пакеты: исходники системы + наши правки; пакеты — в images/libcamera/
 #   tools/libcamera install  — поставить собранные пакеты на телефон и закрепить версию (нужен NAOMI_SUDO=пароль)
 #   tools/libcamera restore  — вернуть libcamera системы (нужен NAOMI_SUDO=пароль)
+#   tools/libcamera sweep wide|main [точек] — замер резкости по ходу объектива (docs/CAMERA.md, «Автофокус»)
 # Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
 # (99990.8.0-r1 → 99990.8.0-r101): по ней видно, что пакет наш, и обновление системы его не заменит.
+# OURS — наш номер поверх +100: поднимать при каждой новой правке (r101 → r102), иначе apk на телефоне
+# сочтёт пакет прежним и новую сборку не поставит.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PKG=libcamera
+OURS=10     # 0110 дополнена: привод основной доползает — повторная проба (creepFrames) — r110
 PARTS="libcamera libcamera-ipa libcamera-dev libcamera-tools"    # что стоит на телефоне
 PINNED="libcamera libcamera-dev libcamera-tools"                 # что записано в /etc/apk/world
 PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
@@ -39,8 +43,8 @@ build)
         for p in '$PROJECT'/device/libcamera/*.patch; do   # наши правки — в список исходников, после правок системы
             cp \"\$p\" . && sed -i \"s|^\\tqcam.desktop\$|\\t\$(basename \"\$p\")\\n\\tqcam.desktop|\" APKBUILD
         done
-        sed -i \"s/^pkgrel=.*/pkgrel=\$((up + 100))/\" APKBUILD
-        echo \"собираю \$(sed -n 's/^_pkgver=//p' APKBUILD | sed 's/^/9999/')-r\$((up + 100))\"
+        sed -i \"s/^pkgrel=.*/pkgrel=\$((up + 99 + $OURS))/\" APKBUILD
+        echo \"собираю \$(sed -n 's/^_pkgver=//p' APKBUILD | sed 's/^/9999/')-r\$((up + 99 + $OURS))\"
         pmbootstrap -y checksum $PKG >/dev/null 2>&1
         pmbootstrap -y build --force --arch aarch64 $PKG 2>&1 | tail -6"
     ver=$(vm "cd $APORT && echo 9999\$(sed -n 's/^_pkgver=//p' APKBUILD)-r\$(sed -n 's/^pkgrel=//p' APKBUILD)")
@@ -79,7 +83,68 @@ restore)
         apk upgrade --available libcamera libcamera-ipa libcamera-dev libcamera-tools 2>&1 | tail -5
         apk info -e -v libcamera'"
     ;;
+sweep)
+    # Объектив двигается напрямую (v4l2-ctl на приводе), libcamera — в ручном режиме фокуса; на каждое положение —
+    # кадр центра 1024 × 768 (обработка обрезает, а не уменьшает). Резкость — средняя разность яркости точек через 4,
+    # как у статистики автофокуса. Камеру в оболочке закрыть: иначе она занята. Кадры — во временной папке Mac.
+    case "${2:-}" in
+    wide) cam=camera@2d; lens=dw9719 ;;
+    main) cam=camera@10; lens=ak7375 ;;
+    *) echo "tools/libcamera sweep wide|main [точек]" >&2; exit 1 ;;
+    esac
+    n=${3:-33}
+    out=$(mktemp -d)
+    "${SSH[@]}" "set -e
+        rm -rf /tmp/naomi-sweep && mkdir /tmp/naomi-sweep && cd /tmp/naomi-sweep
+        id=\$(cam -l 2>/dev/null | grep -o '/base/[^)]*$cam' | head -1)
+        dev=\$(grep -l '^$lens' /sys/class/video4linux/v4l-subdev*/name | head -1 | xargs dirname | xargs basename)
+        max=\$(v4l2-ctl -d /dev/\$dev -l | sed -n 's/.*focus_absolute.*max=\\([0-9]*\\).*/\\1/p')
+        printf 'frames:\\n  - 0:\\n      AfMode: 0\\n' > s.yaml
+        ( LIBCAMERA_IPA_CONFIG_PATH=\$HOME/.local/share/naomi/camera:/usr/share/libcamera/ipa LIBCAMERA_LOG_LEVELS='*:ERROR' \\
+          timeout \$(( $n / 2 + 20 )) cam -c \"\$id\" -s width=1024,height=768,pixelformat=BGR888 --script s.yaml \\
+          --capture=\$(( $n * 12 + 60 )) -F/tmp/naomi-sweep/f-#.ppm > cam.log 2>&1 ) &
+        sleep 2.5
+        python3 - \$dev \$max $n > lens.log <<'P'
+import subprocess, sys, time
+dev, top, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+for i in range(n):
+    pos = round(i / (n - 1) * top)
+    subprocess.run(['v4l2-ctl', '-d', '/dev/' + dev, '-c', 'focus_absolute=%d' % pos], check=True)
+    print(pos, time.clock_gettime(time.CLOCK_MONOTONIC), flush=True)
+    time.sleep(0.3)
+P
+        wait
+        python3 - <<'P'
+import os, re
+ts = {}
+for line in open('cam.log'):
+    m = re.match(r'\\s*([\\d.]+) .*seq: (\\d+)', line)
+    if m:
+        ts[int(m.group(2))] = float(m.group(1))
+for i, line in enumerate(open('lens.log')):
+    pos, t = line.split()
+    seq = min(ts, key=lambda s: abs(ts[s] - (float(t) + 0.25)))   # кадр через ~0,25 с после шага
+    os.rename('f-cam0-stream0-%06d.ppm' % seq, 'k-%03d-%s.ppm' % (i, pos))
+P
+        rm -f f-*.ppm"
+    scp -q -o BatchMode=yes "$PHONE:/tmp/naomi-sweep/k-*.ppm" "$out/"
+    "${SSH[@]}" 'rm -rf /tmp/naomi-sweep'
+    uv run -q --with numpy --with pillow python -I - "$out" <<'P'
+import glob, sys
+import numpy as np
+from PIL import Image
+rows = []
+for f in sorted(glob.glob(sys.argv[1] + '/k-*.ppm')):
+    im = np.asarray(Image.open(f).convert('L'), dtype=np.float32)
+    rows.append((int(f.rsplit('-', 1)[1][:-4]), im.mean(), np.abs(im[:, 4:] - im[:, :-4]).mean()))
+best = max(r[2] for r in rows)
+print('положение  яркость  резкость')
+for pos, mean, sharp in rows:
+    print('%9d  %7.1f  %8.2f %s' % (pos, mean, sharp, '#' * round(30 * sharp / best)))
+P
+    echo "кадры: $out"
+    ;;
 *)
-    sed -n '2,7p' "$0"
+    sed -n '2,8p' "$0"
     ;;
 esac

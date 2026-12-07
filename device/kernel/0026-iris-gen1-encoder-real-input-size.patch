@@ -1,0 +1,44 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: iris: gen1 encoder: tell the firmware the real input picture size
+
+iris_hfi_gen1_set_resolution() sends fmt_src width and height as the size of
+the encoder's input. For the encoder fmt_src is the buffer layout: width
+aligned to 128, height to 32. The firmware then treats the padding as
+picture: a 1392x1840 frame is taken as 1408x1856 and scaled down to the
+output size, so the video gets a 16 pixel band of padding on the right and
+at the bottom and is slightly resampled. The gen2 path and the venus driver
+send the real size (enc_raw_width, enc_raw_height).
+
+The real size is sent only when the output size is that same size, that is
+when the client has set the crop (VIDIOC_S_SELECTION). Otherwise the output
+stays at the padded size, the firmware would have to scale, and it crashes
+(sys error, 1920x1080 in, 1920x1088 out).
+
+Seen on the Nothing Phone (1) while recording video from the camera
+(docs/CAMERA.md).
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -793,6 +793,21 @@
+ 		fs.buffer_type = HFI_BUFFER_INPUT;
+ 		fs.width = inst->fmt_src->fmt.pix_mp.width;
+ 		fs.height = inst->fmt_src->fmt.pix_mp.height;
++		/*
++		 * NAOMI: for the encoder fmt_src holds the padded buffer layout
++		 * (width aligned to 128, height to 32). The firmware wants the
++		 * real picture size here and pads by itself; given the padded
++		 * size it encodes the padding too and scales it into the output.
++		 * Only when the output is that same real size (the client set
++		 * the crop): with a different output size the firmware would
++		 * have to scale, and it crashes on that.
++		 */
++		if (inst->domain == ENCODER &&
++		    inst->fmt_dst->fmt.pix_mp.width == inst->enc_raw_width &&
++		    inst->fmt_dst->fmt.pix_mp.height == inst->enc_raw_height) {
++			fs.width = inst->enc_raw_width;
++			fs.height = inst->enc_raw_height;
++		}
+ 
+ 		ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+ 		if (ret)

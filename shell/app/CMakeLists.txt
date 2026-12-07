@@ -11,6 +11,8 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     wallpaper_store.cpp wallpaper_store.h
     gallery_store.cpp gallery_store.h
     camera_device.cpp camera_device.h
+    video_recorder.cpp video_recorder.h
+    video_player.cpp video_player.h
     system_stats.cpp system_stats.h
     phone_client.cpp phone_client.h
     dbus_plain.cpp dbus_plain.h
@@ -26,6 +28,9 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
 pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
 target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBCAMERA)
 set_source_files_properties(camera_device.cpp PROPERTIES COMPILE_OPTIONS -std=gnu++20)   # заголовки libcamera — C++20
+# запись и показ видео (video_recorder.cpp, video_player.cpp; docs/CAMERA.md, docs/GALLERY.md): пакет ffmpeg-dev
+pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
+target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBAV)
 target_include_directories(naomi-shell PRIVATE ${CMAKE_SOURCE_DIR}/display)   # naomi_display.h — только заголовок
 target_link_libraries(naomi-shell PRIVATE naomi-input Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Quick Qt6::QuickPrivate Qt6::DBus
                       Qt6::Network Qt6::WaylandCompositor Qt6::WaylandCompositorPrivate)

@@ -1,0 +1,1040 @@
+Автофокус по замерам (naomi, 6 декабря 2026). docs/CAMERA.md, «Автофокус».
+
+Замер на телефоне (привод напрямую, кадр центра на каждое положение) показал: у широкой камеры
+один узкий пик резкости (±60 делений из 1023), «бесконечность» — около 445, положения ниже ~380
+бесполезны. Автофокус из 0101 искал вслепую подъёмом по склону и ошибался:
+
+- ручное положение (LensPosition) не доходило до привода: process() снимал флажок pending раньше,
+  чем softisp.cpp успевал его отправить;
+- статистика приходит раз в 4 кадра, а алгоритм читал её каждый кадр и не смотрел на valid —
+  сравнивал устаревшие замеры;
+- резкость считалась по всему кадру — фон перевешивал предмет в центре;
+- подъём шагами 1/8 хода блуждал по плоской части кривой и сдавался после 28 замеров (~6 с).
+
+Теперь: резкость и яркость считаются по зонам сетки 8 × 8 (afSharpness/afLuma в статистике);
+непрерывный режим смотрит на среднюю половину кадра, касание — на зоны под AfWindows (AfMetering
+Windows, единицы — 1/65536 ширины и высоты кадра) и проходит весь ход: близкий предмет перед резким
+фоном не теряется; после такого наведения объектив стоит до следующего AfTrigger;
+замер — только свежая статистика кадра, снятого после остановки объектива (settleFrames, вдвое — после прыжка дальше шага);
+поиск — проход от дальнего края к ближнему шагом step, остановка, как только картинка заметно
+хуже лучшей, и вершина параболы по трём точкам, с проверкой; нет пика — объектив на
+«бесконечность» (AfStateFailed). Непрерывный режим перезапускает поиск, когда резкость ушла от
+наведённой больше чем на 20-25 % и картинка снова стоит. Добавлены AfMode Auto, AfTrigger,
+метаданные AfState. LensPosition: 0 — бесконечность, 1 — самый близкий фокус (near).
+Настройки — в файле калибровки датчика (- Af: infinity, far, near, step, settleFrames).
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index cefc4ac..e9bda06 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -66,6 +66,24 @@ struct SwIspStats {
+ 	 * same scene taken with the same exposure.
+ 	 */
+ 	uint64_t sharpness;
++	/**
++	 * \brief Side of the autofocus zone grid
++	 */
++	static constexpr unsigned int kAfZones = 8;
++	/**
++	 * \brief The same as \a sharpness, per zone of a kAfZones x kAfZones
++	 *        grid over the frame, row by row
++	 */
++	std::array<uint64_t, kAfZones * kAfZones> afSharpness;
++	/**
++	 * \brief Sum of the luminance of the samples of every zone, in the
++	 *        same units as \a afSharpness
++	 */
++	std::array<uint64_t, kAfZones * kAfZones> afLuma;
++	/**
++	 * \brief Zone row of the line the statistics code is working on
++	 */
++	unsigned int afZoneRow;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 6fe60e6..10301f6 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
+ #include <stdint.h>
+ #include <vector>
+ 
+@@ -67,6 +68,7 @@ public:
+ 		    y >= (window_.y + window_.height))
+ 			return;
+ 
++		stats_[statsBufferIndex].afZoneRow = afZoneRow(y - window_.y);
+ 		(this->*stats0_)(src, stats_[statsBufferIndex]);
+ 	}
+ 
+@@ -79,12 +81,21 @@ public:
+ 		    y >= (window_.y + window_.height))
+ 			return;
+ 
++		stats_[statsBufferIndex].afZoneRow = afZoneRow(y - window_.y);
+ 		(this->*stats2_)(src, stats_[statsBufferIndex]);
+ 	}
+ 
+ 	Signal<uint32_t, uint32_t> statsReady;
+ 
+ private:
++	/* Autofocus zone row of line y of the window */
++	unsigned int afZoneRow(unsigned int y) const
++	{
++		return window_.height ? std::min<unsigned int>(y * SwIspStats::kAfZones / window_.height,
++							      SwIspStats::kAfZones - 1)
++				      : 0;
++	}
++
+ 	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], SwIspStats &stats);
+ 	using processFrameFn = void (SwStatsCpu::*)(MappedFrameBuffer &in);
+ 
+diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
+index 1dba199..87ef098 100644
+--- a/src/ipa/softisp/algorithms/af.cpp
++++ b/src/ipa/softisp/algorithms/af.cpp
+@@ -3,82 +3,150 @@
+  * Contrast-detection autofocus
+  *
+  * The software ISP has no focus algorithm, so a camera with a working focus
+- * actuator still takes blurred pictures unless the application drives the lens
+- * itself - and none of them do.
++ * actuator still takes blurred pictures unless something drives the lens.
+  *
+- * Contrast detection can measure how good the current lens position is, but
+- * never which way the focus lies, so this climbs: it takes a step, compares the
+- * figure of merit with the previous position, keeps going while the picture
+- * improves, and on the first step that makes it worse turns around and halves
+- * the step. That visits far fewer positions than sweeping the range, and ends
+- * up finer, since the last steps are only a few codes wide.
++ * Contrast detection can tell how sharp the picture is at the current lens
++ * position, but not which way the focus lies. Measured on the Nothing Phone (1)
++ * (docs/CAMERA.md, «Автофокус»), the sharpness against lens position has one
++ * narrow peak, and the lens codes on the far side of infinity are useless. So
++ * this scans: it starts at the far end of the useful range, steps towards the
++ * near end, stops as soon as the picture has clearly got worse after a peak,
++ * and puts the lens at the top of a parabola through the best position and its
++ * two neighbours. That finds a peak narrower than the step at a few steps' cost,
++ * and a hill climb could not: it wanders on the flat parts of the curve.
++ *
++ * The sharpness is summed over zones of a grid (SwIspStats::kAfZones): the
++ * middle half of the frame in continuous mode, or the zones under the
++ * application's AfWindows. A focus asked for that way (AfModeAuto,
++ * AfMeteringWindows, AfTriggerStart: a tap on the viewfinder) scans the whole
++ * range, since the spot may hold something close in front of a sharp
++ * background, and the lens then stays put until the next trigger.
++ *
++ * AfWindows are in units of 1/65536 of the width and height of the processed
++ * frame: the IPA does not know the frame size, the application does.
++ *
++ * Statistics come once every few frames (SwStatsCpu::kStatPerNumFrames), and
++ * only frames exposed after the lens has stopped show its new position; both
++ * are waited for before a measurement counts.
++ *
++ * Tuning (all optional, lens codes of the actuator):
++ *   infinity:     code that focuses at infinity; LensPosition 0, and where the
++ *                 lens waits when no focus is found
++ *   far:          where a scan starts (a little beyond infinity, for spread
++ *                 between phones and lens sag with the camera pointing up)
++ *   near:         where a scan ends: the closest focus worth having
++ *   step:         scan step
++ *   settleFrames: frames from a lens move to the first frame that shows it
++ *                 (twice that after a jump longer than a step)
+  */
+ 
+ #include "af.h"
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <span>
+ 
+ #include <libcamera/base/log.h>
+ 
++#include <libcamera/control_ids.h>
++#include <libcamera/geometry.h>
++
++#include "libcamera/internal/software_isp/swisp_stats.h"
++
+ namespace libcamera {
+ 
+ namespace ipa::softisp::algorithms {
+ 
+ LOG_DEFINE_CATEGORY(IPASoftAf)
+ 
++namespace {
++
++/* Frames to wait at start-up, for the exposure to get somewhere near right */
++constexpr uint32_t kStartupFrames = 8;
++/* A scan whose best is not this much above its worst found nothing to focus on */
++constexpr double kMinContrast = 1.05;
++/* The scan stops when the picture is this much worse than the best so far... */
++constexpr double kPassedPeak = 0.80;
++/* ...or this much worse twice in a row */
++constexpr double kPassedPeakTwice[] = { 0.95, 0.90 };
++/* The fitted peak has to be at least this sharp against the best measured */
++constexpr double kVerify = 0.95;
+ /*
+- * Manual focus is offered to applications whenever the lens is there: the
+- * position is a fraction of the actuator range, and the autofocus algorithm
+- * keeps working on top of it.
++ * Continuous mode: focus again when the sharpness has moved this far from what
++ * it was right after focusing, for kChangedFor statistics in a row, and is
++ * steady again (within kSteady of the previous statistics), so that the lens
++ * does not chase while the phone is still moving.
+  */
+-int Af::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+-{
+-	context.ctrlMap[&controls::LensPosition] =
+-		ControlInfo(0.0f, 1.0f, 0.0f);
+-	/* La app puede elegir entre automático (por defecto) y manual */
+-	context.ctrlMap[&controls::AfMode] = ControlInfo(
+-		static_cast<int32_t>(controls::AfModeManual),
+-		static_cast<int32_t>(controls::AfModeContinuous),
+-		static_cast<int32_t>(controls::AfModeContinuous));
++constexpr double kChangedBelow = 0.80;
++constexpr double kChangedAbove = 1.25;
++constexpr unsigned int kChangedFor = 3;
++constexpr double kSteady = 0.08;
+ 
+-	return 0;
++constexpr unsigned int kZones = SwIspStats::kAfZones;
++constexpr unsigned int kWindowUnits = 65535;
++
++/* Zones of the middle half of the frame */
++uint64_t centreZones()
++{
++	uint64_t mask = 0;
++	for (unsigned int row = kZones / 4; row < kZones * 3 / 4; row++)
++		for (unsigned int col = kZones / 4; col < kZones * 3 / 4; col++)
++			mask |= uint64_t(1) << (row * kZones + col);
++	return mask;
+ }
+ 
+-/*
+- * ⚠️ spacewar (2026-11-22): enfoque MANUAL. La app manda LensPosition (0..1) y, si el modo
+- * es manual, el algoritmo deja de moverse y se queda donde se le diga. Sin esto se anunciaba
+- * LensPosition pero no se atendía: el automático seguía moviendo la lente por su cuenta.
+- */
+-void Af::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+-		      [[maybe_unused]] IPAFrameContext &frameContext,
+-		      const ControlList &controls)
++/* Zones a window touches; a window outside the frame touches none */
++uint64_t windowZones(const Rectangle &w)
+ {
+-	auto &af = context.activeState.af;
++	auto zone = [](int64_t v) {
++		return static_cast<unsigned int>(std::clamp<int64_t>(v * kZones / (kWindowUnits + 1), 0, kZones - 1));
++	};
++	if (w.width == 0 || w.height == 0 || w.x >= int(kWindowUnits) || w.y >= int(kWindowUnits) ||
++	    w.x + int64_t(w.width) <= 0 || w.y + int64_t(w.height) <= 0)
++		return 0;
+ 
+-	if (!af.available)
+-		return;
++	uint64_t mask = 0;
++	for (unsigned int row = zone(w.y); row <= zone(w.y + int64_t(w.height) - 1); row++)
++		for (unsigned int col = zone(w.x); col <= zone(w.x + int64_t(w.width) - 1); col++)
++			mask |= uint64_t(1) << (row * kZones + col);
++	return mask;
++}
+ 
+-	const auto &mode = controls.get(controls::AfMode);
+-	const auto &position = controls.get(controls::LensPosition);
++} /* namespace */
+ 
+-	if (position.has_value()) {
+-		state_ = State::Manual;
+-		moveTo(context, min_ + std::lround(position.value() * (max_ - min_)));
+-		LOG(IPASoftAf, Debug)
+-			<< "Manual focus: " << position.value() << " -> " << position_;
+-		return;
+-	}
++int Af::init(IPAContext &context, const ValueNode &tuningData)
++{
++	auto get = [&](const char *key) {
++		return tuningData[key].get<int32_t>().value_or(-1);
++	};
+ 
+-	if (mode.has_value()) {
+-		if (mode.value() == controls::AfModeManual && state_ != State::Manual) {
+-			state_ = State::Manual;
+-			LOG(IPASoftAf, Debug) << "Manual focus: keeping " << position_;
+-		} else if (mode.value() != controls::AfModeManual && state_ == State::Manual) {
+-			LOG(IPASoftAf, Debug) << "Autofocus again";
+-			startClimb(context);
+-		}
+-	}
++	infinity_ = get("infinity");
++	far_ = get("far");
++	near_ = get("near");
++	step_ = get("step");
++	settleFrames_ = tuningData["settleFrames"].get<uint32_t>().value_or(3);
++
++	/*
++	 * LensPosition is the fraction of the way from infinity (0) to the
++	 * closest focus (1).
++	 */
++	context.ctrlMap[&controls::LensPosition] = ControlInfo(0.0f, 1.0f, 0.0f);
++	context.ctrlMap[&controls::AfMode] = ControlInfo(
++		static_cast<int32_t>(controls::AfModeManual),
++		static_cast<int32_t>(controls::AfModeContinuous),
++		static_cast<int32_t>(controls::AfModeContinuous));
++	context.ctrlMap[&controls::AfMetering] = ControlInfo(
++		static_cast<int32_t>(controls::AfMeteringAuto),
++		static_cast<int32_t>(controls::AfMeteringWindows),
++		static_cast<int32_t>(controls::AfMeteringAuto));
++	context.ctrlMap[&controls::AfWindows] = ControlInfo(
++		Rectangle{}, Rectangle(0, 0, kWindowUnits, kWindowUnits), Rectangle{});
++	context.ctrlMap[&controls::AfTrigger] = ControlInfo(
++		static_cast<int32_t>(controls::AfTriggerStart),
++		static_cast<int32_t>(controls::AfTriggerCancel),
++		static_cast<int32_t>(controls::AfTriggerStart));
++
++	return 0;
+ }
+ 
+ int Af::configure(IPAContext &context,
+@@ -103,171 +171,333 @@ int Af::configure(IPAContext &context,
+ 		return 0;
+ 	}
+ 
++	/* Untuned: scan the whole range, and take its start for infinity. */
++	auto pick = [&](int32_t value, int32_t fallback) {
++		return value >= 0 ? std::clamp(value, min_, max_) : fallback;
++	};
++	far_ = pick(far_, min_);
++	infinity_ = pick(infinity_, far_);
++	near_ = pick(near_, max_);
++	if (near_ <= far_) {
++		LOG(IPASoftAf, Warning) << "Focus tuning: near is not past far";
++		far_ = min_;
++		near_ = max_;
++	}
++	step_ = step_ > 0 ? step_ : std::max<int32_t>((near_ - far_) / 12, 1);
++
+ 	af.available = true;
+ 	af.min = min_;
+ 	af.max = max_;
+ 
+-	/* Start from the middle: the climb can go either way from there. */
+-	bestPosition_ = min_ + (max_ - min_) / 2;
+-
+ 	LOG(IPASoftAf, Debug)
+-		<< "Autofocus over " << min_ << "-" << max_;
++		<< "Lens " << min_ << "-" << max_ << ": infinity " << infinity_
++		<< ", scan " << far_ << "-" << near_ << " by " << step_
++		<< ", settle " << settleFrames_ << " frames";
+ 
+-	startClimb(context);
++	continuous_ = true;
++	metering_ = controls::AfMeteringAuto;
++	windowZones_ = 0;
++	position_ = infinity_;
++	startScan(context, 0);
++	movedAt_ = kStartupFrames;
+ 
+ 	return 0;
+ }
+ 
+-void Af::moveTo(IPAContext &context, int32_t position)
++void Af::moveTo(IPAContext &context, uint32_t frame, int32_t position)
+ {
+ 	auto &af = context.activeState.af;
+ 
+-	position_ = std::clamp(position, min_, max_);
++	position = std::clamp(position, min_, max_);
++
++	/*
++	 * A long jump rings: measured on the ultra-wide, the peak after a jump
++	 * of three steps read 7 % soft three frames on, 3 % seven frames on.
++	 */
++	settleFor_ = std::abs(position - position_) > step_ ? 2 * settleFrames_
++								: settleFrames_;
++	position_ = position;
+ 	af.position = position_;
+ 	af.pending = true;
+-	settle_ = 0;
++	movedAt_ = frame;
+ }
+ 
+-void Af::startClimb(IPAContext &context)
++void Af::startScan(IPAContext &context, uint32_t frame)
+ {
+-	state_ = State::Climbing;
+-	step_ = std::max<int32_t>((max_ - min_) / kInitialStepDivisor, kMinStep);
+-	direction_ = 1;
+-	havePrev_ = false;
+-	prevFom_ = 0.0;
+-	bestFom_ = 0.0;
+-	measurements_ = 0;
+-
+-	moveTo(context, bestPosition_);
++	scan_.clear();
++	zones_ = metering_ == controls::AfMeteringWindows && windowZones_ ? windowZones_ : centreZones();
++	fullScan_ = !continuous_ && zones_ == windowZones_;
++	state_ = State::Scanning;
++	moveTo(context, frame, far_);
+ }
+ 
+-void Af::process(IPAContext &context,
+-		 [[maybe_unused]] const uint32_t frame,
+-		 [[maybe_unused]] IPAFrameContext &frameContext,
+-		 const SwIspStats *stats,
+-		 [[maybe_unused]] ControlList &metadata)
++void Af::settle(IPAContext &context, uint32_t frame, int32_t position, State state)
+ {
+-	auto &af = context.activeState.af;
++	if (position != position_)
++		moveTo(context, frame, position);
++	state_ = state;
++	/* The next measurement, taken at the final position, is the reference. */
++	refFom_ = 0.0;
++	changed_ = 0;
++}
+ 
+-	/* La posición actual, siempre, para que la app sepa dónde está la lente */
+-	if (af.available && max_ > min_)
+-		metadata.set(controls::LensPosition,
+-			     static_cast<float>(position_ - min_) / (max_ - min_));
++void Af::queueRequest(IPAContext &context, const uint32_t frame,
++		      [[maybe_unused]] IPAFrameContext &frameContext,
++		      const ControlList &controls)
++{
++	if (!context.activeState.af.available)
++		return;
+ 
+-	if (state_ == State::Manual) {
+-		if (af.pending) {
+-			af.pending = false;
+-			return;
++	const auto &mode = controls.get(controls::AfMode);
++	const auto &trigger = controls.get(controls::AfTrigger);
++	const auto &position = controls.get(controls::LensPosition);
++	const auto &metering = controls.get(controls::AfMetering);
++
++	if (metering.has_value())
++		metering_ = metering.value();
++
++	/* An array, as the control is; cam sends one window as a plain Rectangle */
++	if (controls.contains(controls::AfWindows.id())) {
++		const ControlValue &value = controls.get(controls::AfWindows.id());
++		windowZones_ = 0;
++		if (value.isArray()) {
++			for (const Rectangle &w : value.get<std::span<const Rectangle>>())
++				windowZones_ |= windowZones(w);
++		} else if (value.type() == ControlTypeRectangle) {
++			windowZones_ = windowZones(value.get<Rectangle>());
+ 		}
++		LOG(IPASoftAf, Debug)
++			<< "Focus windows: zones " << std::hex << windowZones_;
++	}
++
++	if (mode.has_value()) {
++		switch (mode.value()) {
++		case controls::AfModeManual:
++			continuous_ = false;
++			state_ = State::Manual;
++			break;
++		case controls::AfModeAuto:
++			continuous_ = false;
++			if (state_ == State::Manual)
++				state_ = State::Idle;
++			break;
++		default:
++			if (!continuous_ || state_ == State::Manual || state_ == State::Idle) {
++				continuous_ = true;
++				LOG(IPASoftAf, Debug) << "Continuous autofocus";
++				startScan(context, frame);
++			}
++			continuous_ = true;
++			break;
++		}
++	}
++
++	/*
++	 * A lens position is a request to place the lens by hand. Applications
++	 * should set AfModeManual with it; one that only sends the position
++	 * gets manual focus as well.
++	 */
++	if (position.has_value()) {
++		continuous_ = false;
++		state_ = State::Manual;
++		const float f = std::clamp(position.value(), 0.0f, 1.0f);
++		moveTo(context, frame, infinity_ + std::lround(f * (near_ - infinity_)));
++		LOG(IPASoftAf, Debug)
++			<< "Manual focus: " << f << " -> " << position_;
+ 		return;
+ 	}
+ 
+-	LOG(IPASoftAf, Debug)
+-		<< "process: available " << af.available << " state " << static_cast<int>(state_)
+-		<< " sharpness " << stats->sharpness
+-		<< " sum " << stats->sum_.r() << "/" << stats->sum_.g() << "/" << stats->sum_.b();
++	if (!trigger.has_value() || state_ == State::Manual)
++		return;
++
++	if (trigger.value() == controls::AfTriggerStart) {
++		LOG(IPASoftAf, Debug) << "Focus triggered";
++		startScan(context, frame);
++	} else if (trigger.value() == controls::AfTriggerCancel && !continuous_ &&
++		   (state_ == State::Scanning || state_ == State::Verifying)) {
++		state_ = State::Idle;
++	}
++}
++
++bool Af::scanPassedPeak() const
++{
++	const size_t n = scan_.size();
++	if (n < 2)
++		return false;
++
++	auto best = std::max_element(scan_.begin(), scan_.end(),
++				     [](const auto &a, const auto &b) { return a.second < b.second; });
++	if (best == scan_.end() - 1)
++		return false;
+ 
+-	if (!af.available || state_ == State::Idle)
++	const double fom = scan_[n - 1].second;
++	const double prev = scan_[n - 2].second;
++
++	return fom < best->second * kPassedPeak ||
++	       (prev < best->second * kPassedPeakTwice[0] &&
++		fom < best->second * kPassedPeakTwice[1]);
++}
++
++void Af::finishScan(IPAContext &context, uint32_t frame)
++{
++	auto byFom = [](const auto &a, const auto &b) { return a.second < b.second; };
++	auto best = std::max_element(scan_.begin(), scan_.end(), byFom);
++	auto worst = std::min_element(scan_.begin(), scan_.end(), byFom);
++
++	if (scan_.size() < 2 || best->second <= 0.0 ||
++	    best->second < worst->second * kMinContrast) {
++		LOG(IPASoftAf, Info)
++			<< "Nothing to focus on (" << scan_.size() << " positions, sharpness "
++			<< (scan_.empty() ? 0.0 : worst->second) << "-"
++			<< (scan_.empty() ? 0.0 : best->second) << "): lens at infinity";
++		settle(context, frame, infinity_, State::Failed);
+ 		return;
++	}
+ 
+-	/*
+-	 * Normalise by the frame's total luminance: the raw sum grows with
+-	 * brightness, and the AGC keeps working while we focus, so an
+-	 * unnormalised figure would rank a brighter frame above a sharper one.
+-	 */
+-	const uint64_t luminance = stats->sum_.r() + stats->sum_.g() + stats->sum_.b();
+-	const double fom = luminance ? static_cast<double>(stats->sharpness) / luminance
+-				     : 0.0;
+-
+-	if (state_ == State::Settled) {
+-		if (cooldown_) {
+-			cooldown_--;
+-			return;
++	const size_t i = best - scan_.begin();
++	bestScanned_ = best->first;
++	verifyAgainst_ = best->second;
++
++	/* Top of the parabola through the best position and its neighbours */
++	int32_t target = best->first;
++	if (i > 0 && i + 1 < scan_.size()) {
++		const double f0 = scan_[i - 1].second;
++		const double f1 = scan_[i].second;
++		const double f2 = scan_[i + 1].second;
++		const double curve = f0 - 2.0 * f1 + f2;
++		if (curve < 0.0) {
++			const double h = (scan_[i + 1].first - scan_[i - 1].first) / 2.0;
++			const double offset = std::clamp(0.5 * (f0 - f2) / curve, -0.5, 0.5);
++			target = best->first + std::lround(offset * h);
+ 		}
++	}
+ 
+-		if (fom < settledFom_ * kRetriggerRatio)
+-			lowCount_++;
+-		else
+-			lowCount_ = 0;
++	LOG(IPASoftAf, Info)
++		<< "Scanned " << scan_.size() << " positions, best " << best->first
++		<< " (sharpness " << best->second << "), peak at " << target;
+ 
+-		if (lowCount_ < kRetriggerFrames)
+-			return;
++	if (target == best->first) {
++		settle(context, frame, target, State::Focused);
++		return;
++	}
+ 
+-		LOG(IPASoftAf, Debug)
+-			<< "Picture went soft (" << fom << " against "
+-			<< settledFom_ << "), focusing again";
++	moveTo(context, frame, target);
++	state_ = State::Verifying;
++}
+ 
+-		startClimb(context);
++void Af::watch(IPAContext &context, uint32_t frame, double fom)
++{
++	if (refFom_ <= 0.0) {
++		refFom_ = fom;
++		prevFom_ = fom;
++		changed_ = 0;
+ 		return;
+ 	}
+ 
+-	/*
+-	 * Give the lens time to travel and the pipeline time to deliver a frame
+-	 * taken at the new position, or the comparison is against the wrong one.
+-	 */
+-	if (settle_ < kSettleFrames) {
+-		settle_++;
++	const double ratio = fom / refFom_;
++	const bool steady = prevFom_ > 0.0 && std::abs(fom / prevFom_ - 1.0) < kSteady;
++	prevFom_ = fom;
++
++	if (ratio >= kChangedBelow && ratio <= kChangedAbove) {
++		changed_ = 0;
+ 		return;
+ 	}
+ 
++	if (++changed_ < kChangedFor || !steady)
++		return;
++
+ 	LOG(IPASoftAf, Debug)
+-		<< "At " << position_ << ": fom " << fom
+-		<< " (step " << step_ << ", dir " << direction_ << ")";
++		<< "Scene changed (sharpness " << fom << " against " << refFom_
++		<< "), focusing again";
++	startScan(context, frame);
++}
++
++void Af::process(IPAContext &context, const uint32_t frame,
++		 [[maybe_unused]] IPAFrameContext &frameContext,
++		 const SwIspStats *stats, ControlList &metadata)
++{
++	if (!context.activeState.af.available)
++		return;
+ 
+-	if (fom > bestFom_) {
+-		bestFom_ = fom;
+-		bestPosition_ = position_;
++	metadata.set(controls::LensPosition,
++		     std::clamp(static_cast<float>(position_ - infinity_) / (near_ - infinity_),
++				0.0f, 1.0f));
++
++	int32_t afState;
++	switch (state_) {
++	case State::Scanning:
++	case State::Verifying:
++		afState = controls::AfStateScanning;
++		break;
++	case State::Focused:
++		afState = controls::AfStateFocused;
++		break;
++	case State::Failed:
++		afState = controls::AfStateFailed;
++		break;
++	default:
++		afState = controls::AfStateIdle;
++		break;
+ 	}
++	metadata.set(controls::AfState, afState);
+ 
+-	if (++measurements_ >= kMaxMeasurements) {
+-		LOG(IPASoftAf, Warning)
+-			<< "Autofocus gave up after " << measurements_
+-			<< " measurements";
+-		step_ = 0;
+-	} else if (!havePrev_) {
+-		/* First reading: nothing to compare against yet, just step. */
+-		havePrev_ = true;
+-	} else if (fom < prevFom_ * kReverseRatio) {
+-		/*
+-		 * That step made things clearly worse, so the peak is behind us:
+-		 * turn around and look more closely. El margen (kReverseRatio)
+-		 * evita invertir por el ruido de las estadísticas.
+-		 */
+-		direction_ = -direction_;
+-		step_ /= 2;
++	if (state_ == State::Idle || state_ == State::Manual)
++		return;
++
++	/*
++	 * Only fresh statistics, of a frame exposed after the lens got where
++	 * it was sent: the others repeat the last statistics, or show the lens
++	 * where it was or on its way.
++	 */
++	if (!stats->valid || frame < movedAt_ + settleFor_)
++		return;
++
++	uint64_t sharpness = 0;
++	uint64_t luma = 0;
++	for (unsigned int z = 0; z < kZones * kZones; z++) {
++		if (!(zones_ & (uint64_t(1) << z)))
++			continue;
++		sharpness += stats->afSharpness[z];
++		luma += stats->afLuma[z];
+ 	}
++	const double fom = luma ? static_cast<double>(sharpness) / luma : 0.0;
+ 
+-	prevFom_ = fom;
++	switch (state_) {
++	case State::Scanning:
++		scan_.emplace_back(position_, fom);
++		LOG(IPASoftAf, Debug)
++			<< "Frame " << frame << ", lens " << position_ << ": sharpness " << fom;
+ 
+-	if (step_ >= kMinStep) {
+-		int32_t next = position_ + direction_ * step_;
+-
+-		/*
+-		 * At the end of the lens' travel there is nowhere further to
+-		 * go, so turn around and refine instead of pushing against it.
+-		 */
+-		if (next < min_ || next > max_) {
+-			direction_ = -direction_;
+-			step_ /= 2;
+-			next = position_ + direction_ * step_;
+-		}
++		if (position_ >= near_ || (!fullScan_ && scanPassedPeak()))
++			finishScan(context, frame);
++		else if (near_ - position_ < step_ * 3 / 2)
++			moveTo(context, frame, near_);   /* no half step at the end */
++		else
++			moveTo(context, frame, position_ + step_);
++		break;
+ 
+-		if (step_ >= kMinStep) {
+-			moveTo(context, next);
+-			return;
++	case State::Verifying:
++		LOG(IPASoftAf, Debug)
++			<< "Peak " << position_ << ": sharpness " << fom
++			<< " against " << verifyAgainst_ << " at " << bestScanned_;
++		if (fom >= verifyAgainst_ * kVerify) {
++			settle(context, frame, position_, State::Focused);
++			refFom_ = fom;
++			prevFom_ = fom;
++		} else {
++			settle(context, frame, bestScanned_, State::Focused);
+ 		}
+-	}
++		break;
+ 
+-	moveTo(context, bestPosition_);
+-	settledFom_ = bestFom_;
+-	state_ = State::Settled;
+-	cooldown_ = kCooldownFrames;
+-	lowCount_ = 0;
++	case State::Focused:
++	case State::Failed:
++		if (continuous_)
++			watch(context, frame, fom);
++		break;
+ 
+-	LOG(IPASoftAf, Info)
+-		<< "Autofocus settled at " << bestPosition_
+-		<< " (fom " << bestFom_ << ") after " << measurements_
+-		<< " measurements";
++	default:
++		break;
++	}
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Af, "Af")
+diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
+index 607c105..b039276 100644
+--- a/src/ipa/softisp/algorithms/af.h
++++ b/src/ipa/softisp/algorithms/af.h
+@@ -5,6 +5,9 @@
+ 
+ #pragma once
+ 
++#include <utility>
++#include <vector>
++
+ #include "algorithm.h"
+ 
+ namespace libcamera {
+@@ -28,68 +31,60 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
+-	/*
+-	 * The climb starts with a step of this fraction of the lens range and
+-	 * halves it on every reversal, so the search both covers ground quickly
+-	 * and ends up finer than any fixed-size sweep could afford.
+-	 */
+-	static constexpr unsigned int kInitialStepDivisor = 8;
+-	/* Stop once the step is this small: below it the lens does not move */
+-	/*
+-	 * Parar en 8 (de 4096, un 0,2 %) y no en 2: el pico de nitidez es ancho, así que bajar
+-	 * más no cambia el resultado y sí cuesta segundos (medido el 2026-11-22: con paso 2
+-	 * gastaba las 60 medidas y tardaba ~25 s para acabar en la misma posición).
+-	 */
+-	static constexpr int32_t kMinStep = 8;
+-	/*
+-	 * Frames to let pass after moving the lens before its statistics are
+-	 * trusted: the move takes time, and the figure of merit that arrives
+-	 * right after belongs to a frame that was already in flight.
+-	 */
+-	static constexpr unsigned int kSettleFrames = 6;
+-	/*
+-	 * Solo se da la vuelta si la imagen empeora de forma CLARA: con el ruido de las
+-	 * estadísticas, una bajada del 1-2 % no distingue una posición peor de una igual.
+-	 */
+-	static constexpr double kReverseRatio = 0.97;
+-	/*
+-	 * Focus is only chased again once the picture has been clearly and
+-	 * persistently worse than what the last climb achieved. Reacting to
+-	 * small or brief drops would make the lens hunt on every wobble.
+-	 */
+-	static constexpr double kRetriggerRatio = 0.7;
+-	static constexpr unsigned int kRetriggerFrames = 5;
+-	/* Statistics to ignore after settling, so a climb cannot chain */
+-	static constexpr unsigned int kCooldownFrames = 20;
+-	/* Give up rather than climb forever on a noisy or featureless scene */
+-	static constexpr unsigned int kMaxMeasurements = 28;
+-
+-	void startClimb(IPAContext &context);
+-	void moveTo(IPAContext &context, int32_t position);
+-
+ 	enum class State {
++		/* AfModeAuto, waiting for AfTriggerStart */
+ 		Idle,
+-		Climbing,
+-		Settled,
+-		/* La app manda la posición: no se mueve sola */
++		/* Stepping the lens from the far end towards the near one */
++		Scanning,
++		/* At the peak computed from the scan, checking it */
++		Verifying,
++		Focused,
++		/* No peak found: the lens waits at infinity */
++		Failed,
++		/* The application places the lens (LensPosition) */
+ 		Manual,
+ 	};
+ 
+-	State state_ = State::Idle;
+-	unsigned int settle_ = 0;
+-	unsigned int measurements_ = 0;
+-	unsigned int lowCount_ = 0;
+-	unsigned int cooldown_ = 0;
++	void startScan(IPAContext &context, uint32_t frame);
++	void finishScan(IPAContext &context, uint32_t frame);
++	void settle(IPAContext &context, uint32_t frame, int32_t position, State state);
++	void moveTo(IPAContext &context, uint32_t frame, int32_t position);
++	void watch(IPAContext &context, uint32_t frame, double fom);
++	bool scanPassedPeak() const;
++
++	/* Tuning: lens codes, see init() */
++	int32_t infinity_ = 0;
++	int32_t far_ = 0;
++	int32_t near_ = 0;
++	int32_t step_ = 0;
++	unsigned int settleFrames_ = 3;
++
++	/* Hardware range of the actuator */
+ 	int32_t min_ = 0;
+ 	int32_t max_ = 0;
+-	int32_t step_ = 0;
+-	int32_t direction_ = 1;
++
++	bool continuous_ = true;
++	/* AfMetering, and the zones of the last AfWindows */
++	int32_t metering_ = 0;
++	uint64_t windowZones_ = 0;
++	/* Zones the sharpness is summed over, and whether to scan the whole range */
++	uint64_t zones_ = 0;
++	bool fullScan_ = false;
++	State state_ = State::Idle;
+ 	int32_t position_ = 0;
++	uint32_t movedAt_ = 0;
++	unsigned int settleFor_ = 3;
++
++	/* Scan: (lens code, figure of merit) for every position measured */
++	std::vector<std::pair<int32_t, double>> scan_;
++	double verifyAgainst_ = 0.0;
++	int32_t bestScanned_ = 0;
++
++	/* Watching the focused picture in continuous mode */
++	double refFom_ = 0.0;
+ 	double prevFom_ = 0.0;
+-	bool havePrev_ = false;
+-	double bestFom_ = 0.0;
+-	double settledFom_ = 0.0;
+-	int32_t bestPosition_ = 0;
++	unsigned int changed_ = 0;
++	unsigned int cooldown_ = 0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 6a8d405..169881b 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -180,7 +180,14 @@ static constexpr unsigned int kRedYMul = 77; /* 0.299 * 256 */
+ static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
+ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 
+-#define SWSTATS_START_LINE_STATS(pixel_t) \
++/*
++ * Autofocus zones (naomi): sharpness and luminance are summed per zone of a
++ * SwIspStats::kAfZones x kAfZones grid, so that the autofocus can look at the
++ * centre or at a spot the user tapped. lineLen is the loop bound of the line
++ * function (pixels or bytes, whichever it counts in); the zone row is
++ * SwIspStats::afZoneRow, set before the line function is called.
++ */
++#define SWSTATS_START_LINE_STATS(pixel_t, lineLen) \
+ 	pixel_t r, g, g2, b;              \
+ 	uint64_t yVal;                    \
+                                           \
+@@ -190,6 +197,11 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	uint64_t sharpness = 0;           \
+ 	uint64_t prevY = 0;               \
+ 	bool havePrevY = false;           \
++	const unsigned int afLineLen = (lineLen);       \
++	uint64_t *afSharp = &stats.afSharpness[stats.afZoneRow * SwIspStats::kAfZones]; \
++	uint64_t *afLuma = &stats.afLuma[stats.afZoneRow * SwIspStats::kAfZones];       \
++	unsigned int afZone = 0;          \
++	unsigned int afZoneEnd = afLineLen / SwIspStats::kAfZones; \
+ 	uint64_t nSamples = 0;
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div)      \
+@@ -209,7 +221,15 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 						\
+ 	if (havePrevY)                  \
+ 		sharpness += yVal > prevY ? yVal - prevY : prevY - yVal; \
+-	prevY = yVal;                   \
++					\
++	while (x >= afZoneEnd && afZone + 1 < SwIspStats::kAfZones) { \
++		afZone++;                       \
++		afZoneEnd = afLineLen * (afZone + 1) / SwIspStats::kAfZones; \
++	}                                       \
++	if (havePrevY)                          \
++		afSharp[afZone] += yVal > prevY ? yVal - prevY : prevY - yVal; \
++	afLuma[afZone] += yVal;                 \
++	prevY = yVal;                           \
+ 	havePrevY = true;
+ 
+ #define SWSTATS_FINISH_LINE_STATS() \
+@@ -224,7 +244,7 @@ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ 	const uint8_t *src0 = src[1] + window_.x;
+ 	const uint8_t *src1 = src[2] + window_.x;
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, window_.width)
+ 
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+@@ -249,7 +269,7 @@ void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats)
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+ 
+-	SWSTATS_START_LINE_STATS(uint16_t)
++	SWSTATS_START_LINE_STATS(uint16_t, window_.width)
+ 
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+@@ -275,7 +295,7 @@ void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+ 
+-	SWSTATS_START_LINE_STATS(uint16_t)
++	SWSTATS_START_LINE_STATS(uint16_t, window_.width)
+ 
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+@@ -305,7 +325,7 @@ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, widthInBytes)
+ 
+ 	/* x += 5 sample every other 2x2 block */
+ 	for (unsigned int x = 0; x < widthInBytes; x += 5) {
+@@ -331,7 +351,7 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, widthInBytes)
+ 
+ 	/* x += 5 sample every other 2x2 block */
+ 	for (unsigned int x = 0; x < widthInBytes; x += 5) {
+@@ -352,7 +372,7 @@ void SwStatsCpu::statsQuadRGGB10P(const uint8_t *src[], SwIspStats &stats)
+ {
+ 	const unsigned int widthInBytes = window_.width * 5 / 4;
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, widthInBytes)
+ 	(void)g2;
+ 
+ 	/* One logical RGGB tile occupies a 4x4 physical quad-cell block. */
+@@ -382,7 +402,7 @@ void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+ 	const unsigned int widthInBytes = window_.width * 3 / 2;
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, widthInBytes)
+ 
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+@@ -408,7 +428,7 @@ void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+ 	const unsigned int widthInBytes = window_.width * 3 / 2;
+ 
+-	SWSTATS_START_LINE_STATS(uint8_t)
++	SWSTATS_START_LINE_STATS(uint8_t, widthInBytes)
+ 
+ 	if (swapLines_)
+ 		std::swap(src0, src1);
+@@ -447,6 +467,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 		s.numPixels_ = 0;
+ 		s.yHistogram.fill(0);
+ 		s.sharpness = 0;
++		s.afSharpness.fill(0);
++		s.afLuma.fill(0);
+ 	}
+ }
+ 
+@@ -471,11 +493,17 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		 * sharpness = 0 con cualquier imagen.
+ 		 */
+ 		sharedStats_->sharpness = 0;
++		sharedStats_->afSharpness.fill(0);
++		sharedStats_->afLuma.fill(0);
+ 		sharedStats_->yHistogram.fill(0);
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+ 			sharedStats_->numPixels_ += s.numPixels_;
+ 			sharedStats_->sharpness += s.sharpness;
++			for (unsigned int j = 0; j < SwIspStats::kAfZones * SwIspStats::kAfZones; j++) {
++				sharedStats_->afSharpness[j] += s.afSharpness[j];
++				sharedStats_->afLuma[j] += s.afLuma[j];
++			}
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+ 				sharedStats_->yHistogram[j] += s.yHistogram[j];
+ 		}
+@@ -670,6 +698,7 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ 		/* linePointers[0] is not used by any stats0_ functions */
+ 		linePointers[1] = src;
+ 		linePointers[2] = src + stride_;
++		stats_[0].afZoneRow = afZoneRow(y);
+ 		(this->*stats0_)(linePointers, stats_[0]);
+ 		src += stride_ * 2;
+ 	}
+@@ -683,6 +712,7 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+ 	for (unsigned int y = 0; y + 3 < window_.height; y += 8) {
+ 		for (unsigned int row = 0; row < 4; ++row)
+ 			rows[row] = src + row * stride_ + window_.x * 5 / 4;
++		stats_[0].afZoneRow = afZoneRow(y);
+ 		statsQuadRGGB10P(rows, stats_[0]);
+ 		src += stride_ * 8;
+ 	}

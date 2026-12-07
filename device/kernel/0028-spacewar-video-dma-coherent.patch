@@ -1,0 +1,19 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] arm64: dts: sm7325-nothing-spacewar: mark the video block dma-coherent
+
+As qcom-next and the Android device tree do. The hardware encoder was
+brought up and verified with this property set (docs/CAMERA.md, "Video"),
+so it stays.
+
+---
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -1681,6 +1681,8 @@
+ 
+ &venus {
+ 	firmware-name = "qcom/sm7325/nothing/spacewar/vpu20_1v.mbn";
++	/* as qcom-next and the Android device tree */
++	dma-coherent;
+ 	status = "okay";
+ };
+ 

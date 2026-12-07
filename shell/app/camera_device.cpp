@@ -1,8 +1,10 @@
 #include "camera_device.h"
+#include "video_recorder.h"
 
 #include <QBuffer>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageWriter>
 #include <QSGSimpleTextureNode>
@@ -12,7 +14,11 @@
 #include <QTransform>
 #include <QtEndian>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <map>
+#include <mutex>
 #include <sys/mman.h>
 #include <vector>
 
@@ -27,6 +33,7 @@ using namespace libcamera;
 namespace {
 const qint64 kStillPixels = 16'500'000;  // кадр не крупнее этого: 50 Мп программная обработка тянет только 10 раз в секунду
 const int kViewSide = 1000;              // видоискатель: короткая сторона картинки на экране — не меньше этого
+const int kVideoSide = 1300;             // видео: короткая сторона — не меньше этого (у задних выходит 1392)
 
 QString shotDir()
 {
@@ -118,6 +125,26 @@ struct CameraDevice::Private {
     int thin = 1;                    // видоискателю — каждая thin-я точка кадра по ширине и высоте
     std::atomic<bool> wantShot { false };
     std::atomic<bool> first { false };
+
+    // Фокус касанием (docs/CAMERA.md): окно уходит с ближайшим запросом кадра вместе с AfTrigger.
+    bool hasAf = false;              // камера понимает AfWindows и AfTrigger (своя libcamera, есть привод)
+    std::atomic<bool> focusPending { false };
+    QMutex focusMutex;
+    Rectangle focusWindow;           // в 1/65536 ширины и высоты кадра
+    int afState = -1;                // последнее AfState из отчёта кадра (поток libcamera)
+
+    // Запись запуска (docs/DIAG.md, «Запуск камеры»): есть файл /tmp/naomi-camera-trace — первые кадры после
+    // включения камеры идут в журнал: яркость и цвет картинки на экране, выдержка, усиление, цвет, объектив.
+    int traceLeft = 0;
+    qint64 traceStart = 0;
+    void trace(Request *req, const QImage &small);
+
+    // Запись видео: кадры в кодировщик отдаёт обработчик кадра (поток libcamera), начинает и кончает запись
+    // поток m_jobs; recMutex — чтобы запись не убрали из-под обработчика.
+    std::mutex recMutex;
+    std::unique_ptr<VideoRecorder> rec;
+    QString recPath;
+    std::atomic<bool> recBusy { false };   // от просьбы начать до дописанного файла
 
     QMutex mutex;                    // кадр видоискателя
     QImage frame;
@@ -239,7 +266,15 @@ bool CameraDevice::Private::open(int index)
             return false;
         requests.push_back(std::move(req));
     }
+    {
+        const ControlInfoMap &ctrls = camera->controls();
+        hasAf = ctrls.count(&controls::AfTrigger) && ctrls.count(&controls::AfWindows);
+    }
+    afState = -1;
+    focusPending = false;
     first = true;
+    traceLeft = QFile::exists(QStringLiteral("/tmp/naomi-camera-trace")) ? 90 : 0;
+    traceStart = 0;
     if (camera->start() < 0) {
         qWarning("naomi: камера не запустилась");
         return false;
@@ -287,6 +322,17 @@ void CameraDevice::Private::done(Request *req)
         QImage img = wrap.copy();
         q->m_jobs.start([this, img] { save(img); });
     }
+    {
+        std::lock_guard<std::mutex> lock(recMutex);
+        if (rec) {
+            // время кадра — от датчика; нет его — часы
+            qint64 us = req->metadata().get(controls::SensorTimestamp).value_or(0) / 1000;
+            if (us <= 0)
+                us = std::chrono::duration_cast<std::chrono::microseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count();
+            rec->push(data, us);
+        }
+    }
     // видоискателю — прореженная копия: целый кадр (до 50 МБ) 30 раз в секунду на экран не нужен
     QImage small;
     if (thin <= 1) {
@@ -303,27 +349,84 @@ void CameraDevice::Private::done(Request *req)
     } else {
         small = wrap.scaled(size / thin, Qt::IgnoreAspectRatio, Qt::FastTransformation);
     }
+    if (traceLeft > 0) {
+        --traceLeft;
+        trace(req, small);
+    }
     {
         QMutexLocker lock(&mutex);
         frame = small;
         ++serial;
     }
+    if (const auto st = req->metadata().get(controls::AfState); st && *st != afState) {
+        afState = *st;
+        const QString name = afState == controls::AfStateScanning ? QStringLiteral("scanning")
+                           : afState == controls::AfStateFocused  ? QStringLiteral("focused")
+                           : afState == controls::AfStateFailed   ? QStringLiteral("failed")
+                                                                  : QString();
+        CameraDevice *dev = q;
+        dev->post([dev, name] {
+            if (dev->m_focusState != name) { dev->m_focusState = name; Q_EMIT dev->focusChanged(); }
+        });
+    }
     if (first.exchange(false)) {
         CameraDevice *dev = q;
         const QSize s = small.size();
         const int rot = rotation;
-        dev->post([dev, s, rot] {
+        const bool af = hasAf;
+        dev->post([dev, s, rot, af] {
             dev->m_frameSize = s;
             dev->m_rotation = rot;
             Q_EMIT dev->frameSizeChanged();
+            // камеру открыли заново (смена камеры, вернулись на экран): фокус снова сам, по центру
+            dev->m_canFocus = af;
+            dev->m_focusLocked = false;
+            dev->m_focusState.clear();
+            Q_EMIT dev->focusChanged();
             if (dev->m_wanted && !dev->m_active) { dev->m_active = true; Q_EMIT dev->activeChanged(); }
         });
     }
     Q_EMIT q->frameReady();
     if (running) {
-        req->reuse(Request::ReuseBuffers);
+        req->reuse(Request::ReuseBuffers);   // reuse очищает и управление запроса — окно фокуса кладём после
+        if (focusPending.exchange(false)) {
+            std::array<Rectangle, 1> win;
+            {
+                QMutexLocker lock(&focusMutex);
+                win[0] = focusWindow;
+            }
+            ControlList &c = req->controls();
+            c.set(controls::AfMode, controls::AfModeAuto);
+            c.set(controls::AfMetering, controls::AfMeteringWindows);
+            c.set(controls::AfWindows, std::span<const Rectangle>(win));
+            c.set(controls::AfTrigger, controls::AfTriggerStart);
+        }
         camera->queueRequest(req);
     }
+}
+
+// Строка записи запуска: что на экране в этом кадре и что камера о нём сообщает.
+void CameraDevice::Private::trace(Request *req, const QImage &small)
+{
+    quint64 r = 0, g = 0, b = 0, n = 0;
+    for (int y = 0; y < small.height(); y += 16) {
+        for (int x = 0; x < small.width(); x += 16) {
+            const QRgb px = small.pixel(x, y);
+            r += qRed(px); g += qGreen(px); b += qBlue(px); ++n;
+        }
+    }
+    n = std::max<quint64>(n, 1);
+    const ControlList &m = req->metadata();
+    const qint64 stamp = m.get(controls::SensorTimestamp).value_or(0) / 1000000;
+    if (!traceStart)
+        traceStart = stamp;
+    const auto cg = m.get(controls::ColourGains);
+    qInfo("naomi: камера-запуск: кадр %u, %lld мс: экран R %.1f G %.1f B %.1f | выдержка %d мкс, усиление %.2f, "
+          "цвет %.2f/%.2f, объектив %.3f, фокус %d",
+          req->sequence(), static_cast<long long>(stamp - traceStart), double(r) / n, double(g) / n, double(b) / n,
+          m.get(controls::ExposureTime).value_or(-1), double(m.get(controls::AnalogueGain).value_or(-1)),
+          cg ? double((*cg)[0]) : -1.0, cg ? double((*cg)[1]) : -1.0,
+          double(m.get(controls::LensPosition).value_or(-1)), m.get(controls::AfState).value_or(-1));
 }
 
 // Снимок в файл (фоновый поток): поворот, JPEG, EXIF с датой.
@@ -398,6 +501,8 @@ void CameraDevice::setActive(bool on)
 {
     if (on == m_wanted)
         return;
+    if (!on)
+        stopRecording();             // экран камеры закрыли посреди записи — файл дописывается
     m_wanted = on;
     if (!m_error.isEmpty()) { m_error.clear(); Q_EMIT errorChanged(); }
     if (on) {
@@ -447,9 +552,27 @@ void CameraDevice::shoot()
     d->wantShot = true;              // следующий же кадр камеры — целиком
 }
 
+// Окно фокуса — квадрат в пятую часть короткой стороны кадра с центром в точке касания, целиком в кадре.
+void CameraDevice::focusAt(qreal x, qreal y)
+{
+    if (!m_canFocus || !m_active || m_frameSize.isEmpty())
+        return;
+    const qreal side = 0.2 * std::min(m_frameSize.width(), m_frameSize.height());
+    const qreal w = side / m_frameSize.width(), h = side / m_frameSize.height();
+    const qreal left = std::clamp(x - w / 2, 0.0, 1.0 - w), top = std::clamp(y - h / 2, 0.0, 1.0 - h);
+    {
+        QMutexLocker lock(&d->focusMutex);
+        d->focusWindow = Rectangle(int(left * 65536), int(top * 65536), unsigned(w * 65536), unsigned(h * 65536));
+    }
+    d->focusPending = true;
+    m_focusLocked = true;
+    m_focusState = QStringLiteral("scanning");
+    Q_EMIT focusChanged();
+}
+
 void CameraDevice::flip()
 {
-    if (m_count < 2 || m_shooting)
+    if (m_count < 2 || m_shooting || m_recording || d->recBusy)
         return;
     m_index = (m_index + 1) % m_count;
     Q_EMIT indexChanged();
@@ -457,6 +580,77 @@ void CameraDevice::flip()
         setActive(false);
         setActive(true);
     }
+}
+
+void CameraDevice::startRecording()
+{
+    if (!m_active || m_recording || m_shooting || d->recBusy.exchange(true))
+        return;
+    m_recording = true;
+    Q_EMIT recordingChanged();
+    m_jobs.start([this] {
+        QString why;
+        auto rec = std::make_unique<VideoRecorder>();
+        VideoRecorder::Source src;
+        src.width = d->size.width();
+        src.height = d->size.height();
+        src.stride = d->stride;
+        src.rgbx = d->format == QImage::Format_RGBX8888;
+        src.thin = std::max(1, std::min(src.width, src.height) / kVideoSide);
+        src.rotation = d->rotation;
+        bool ok = d->running && (d->format == QImage::Format_RGB32 || d->format == QImage::Format_RGBX8888);
+        if (!ok)
+            why = QStringLiteral("камера не готова");
+        if (ok) {
+            QDir().mkpath(shotDir());
+            const QString base = shotDir() + "/VID_" + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+            d->recPath = base + ".mp4";
+            for (int n = 2; QFileInfo::exists(d->recPath); ++n)
+                d->recPath = base + "_" + QString::number(n) + ".mp4";
+            ok = rec->start(d->recPath, src, &why);
+        }
+        if (!ok) {
+            qWarning("naomi: видео: запись не началась: %s", qPrintable(why));
+            d->recBusy = false;
+            post([this] {
+                if (m_recording) { m_recording = false; Q_EMIT recordingChanged(); }
+                Q_EMIT videoFailed();
+            });
+            return;
+        }
+        qInfo("naomi: видео: запись %dx%d, каждая %d-я точка кадра, в %s", rec->size().width(), rec->size().height(),
+              src.thin, qPrintable(d->recPath));
+        std::lock_guard<std::mutex> lock(d->recMutex);
+        d->rec = std::move(rec);
+    });
+}
+
+void CameraDevice::stopRecording()
+{
+    if (!m_recording)
+        return;
+    m_recording = false;
+    Q_EMIT recordingChanged();
+    m_jobs.start([this] {
+        std::unique_ptr<VideoRecorder> rec;
+        {
+            std::lock_guard<std::mutex> lock(d->recMutex);
+            rec = std::move(d->rec);
+        }
+        if (!rec)                    // запись так и не началась — об этом уже сказано
+            return;
+        const VideoRecorder::Result r = rec->stop();
+        rec.reset();
+        const QString path = d->recPath;
+        qInfo("naomi: видео: %s: %d кадров за %.1f с (%.1f к/с), пропущено %d, %.1f МБ, перевод кадра %.1f мс",
+              r.ok ? "записано" : "НЕ записано", r.frames, r.ms / 1000.0, r.ms > 0 ? r.frames * 1000.0 / r.ms : 0.0,
+              r.dropped, r.bytes / 1e6, r.convertMs);
+        d->recBusy = false;
+        post([this, r, path] {
+            if (r.ok) Q_EMIT videoSaved(path);
+            else Q_EMIT videoFailed();
+        });
+    });
 }
 
 QImage CameraDevice::takeFrame(quint64 *serial)

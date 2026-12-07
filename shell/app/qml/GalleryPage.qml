@@ -14,9 +14,13 @@
 //
 // Просмотр: касание плитки открывает объект на весь экран (переход вбок, как раздел «Настроек»); пальцем влево и
 // вправо — соседние; сверху по центру — дата и время съёмки; жест «назад» от левого края возвращает в сетку
-// (backKind / backBegin / backMove / backEnd — как у SettingsPage). Видео пока не проигрывается: плитка и заглушка.
+// (backKind / backBegin / backMove / backEnd — как у SettingsPage). Видео (VideoView, video_player.h): открывается
+// первым кадром и стоит; касание кадра или кнопки внизу — пуск и пауза; внизу — полоса времени, по ней можно
+// вести пальцем. Ушли на соседний объект или закрыли просмотр — видео встаёт на паузу. Звука нет.
+// Справа внизу — корзина: файл удаляется сразу и навсегда, без подтверждения.
 import QtQuick
 import Naomi.Ui
+import Naomi.Shell
 
 Item {
     id: page
@@ -122,6 +126,7 @@ Item {
 
     // ── просмотр ──
     property bool viewing: false
+    property bool scrubbing: false      // палец на полосе времени видео — лента в это время не листается
     readonly property int current: pager.at
     Axis { id: viewAx; dir: -1; shift: 28; onSettled: (at) => { if (at === 0) page.viewing = false } }   // 0 — сетка, 1 — просмотр
     function openViewer(i) {
@@ -137,6 +142,16 @@ Item {
         if (top < topPad || top + c > height - bottomPad)
             sc.contentY = clamp(top + sc.contentY - (height - c) / 2, 0, maxY(cols))
         viewAx.goTo(0, 260, true)
+    }
+    // корзина в просмотре: файл стирается сразу и навсегда, без вопроса (просьба владельца 7 декабря 2026);
+    // на экране — следующий объект, а если удалили последний в ленте — предыдущий; удалили всё — назад в сетку
+    function removeCurrent() {
+        const i = current
+        if (!naomiGallery.remove(i)) return
+        if (count === 0) { closeViewer(); return }
+        const j = Math.min(i, count - 1)
+        pager.positionViewAtIndex(j, ListView.Beginning)
+        pager.at = j
     }
     function backKind() { return viewing ? "page" : "" }
     function backBegin() { viewAx.dragBegin() }
@@ -253,7 +268,7 @@ Item {
             snapMode: ListView.SnapOneItem
             boundsBehavior: Flickable.DragOverBounds
             highlightMoveDuration: 0
-            interactive: !edge.active                // палец у левого края — это жест «назад» оболочки, не листание
+            interactive: !edge.active && !page.scrubbing   // палец у левого края — это жест «назад» оболочки, не листание
             spacing: 14
             cacheBuffer: Math.round(width) + 14      // соседние снимки готовы заранее
             model: page.viewing ? page.count : 0
@@ -278,15 +293,97 @@ Item {
                     asynchronous: true
                     smooth: true
                 }
+                // видео: файл открыт, пока объект в ленте (он и два соседних); идёт — только на экране
+                readonly property bool here: slide.video && page.viewing && page.open && pager.at === slide.index
+                onHereChanged: if (!here) film.playing = false
+                VideoView {
+                    id: film
+                    anchors.fill: parent
+                    visible: slide.video
+                    source: slide.video && page.rev >= 0 ? naomiGallery.url(slide.index) : ""
+                    TapHandler { enabled: slide.video && !film.failed; onTapped: film.playing = !film.playing }
+                }
+                // большой значок «пуск» посреди кадра, пока видео стоит
+                Rectangle {
+                    visible: slide.video && !film.failed && film.duration > 0
+                    anchors.centerIn: parent
+                    width: 76; height: 76; radius: 38
+                    color: Qt.rgba(0, 0, 0, 0.45)
+                    opacity: film.playing ? 0 : 1
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "play_arrow"
+                        font.family: "Material Symbols Rounded"; font.pixelSize: 46
+                        font.variableAxes: ({ "FILL": 1, "wght": 400, "opsz": 48 })
+                        renderType: Text.NativeRendering
+                        color: Theme.text
+                    }
+                }
+                // низ: пуск/пауза, прошло, полоса времени, всего
+                Item {
+                    id: bar
+                    visible: slide.video && !film.failed && film.duration > 0
+                    anchors.left: parent.left; anchors.right: parent.right
+                    anchors.leftMargin: Theme.margin - 6
+                    anchors.rightMargin: Theme.margin + 56      // справа — корзина
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 36
+                    height: 52
+                    function clock(ms) {
+                        const s = Math.floor(ms / 1000), m = Math.floor(s / 60), r = s % 60
+                        return m + ":" + (r < 10 ? "0" : "") + r
+                    }
+                    Rectangle { anchors.fill: parent; radius: 26; color: Qt.rgba(0, 0, 0, 0.45) }
+                    PointHandler { onActiveChanged: page.scrubbing = active }
+                    Item {
+                        id: playKey
+                        width: 52; height: 52
+                        Text {
+                            anchors.centerIn: parent
+                            text: film.playing ? "pause" : "play_arrow"
+                            font.family: "Material Symbols Rounded"; font.pixelSize: 28
+                            font.variableAxes: ({ "FILL": 1, "wght": 400, "opsz": 24 })
+                            renderType: Text.NativeRendering
+                            color: Theme.text
+                        }
+                        TapHandler { margin: 6; onTapped: film.playing = !film.playing }
+                    }
+                    Text {
+                        id: nowText
+                        anchors.left: playKey.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: bar.clock(line.live >= 0 ? line.live * film.duration : film.position)
+                        font.family: Theme.sans; font.pixelSize: 14
+                        font.features: ({ "tnum": 1 })
+                        color: Theme.text
+                    }
+                    Text {
+                        id: allText
+                        anchors.right: parent.right; anchors.rightMargin: 18
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: bar.clock(film.duration)
+                        font.family: Theme.sans; font.pixelSize: 14
+                        font.features: ({ "tnum": 1 })
+                        color: Theme.muted
+                    }
+                    NSlider {
+                        id: line
+                        anchors.left: nowText.right; anchors.leftMargin: 12
+                        anchors.right: allText.left; anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        value: film.duration > 0 ? film.position / film.duration : 0
+                        onMoved: (v) => film.seek(Math.round(v * film.duration))
+                    }
+                }
                 Spinner { anchors.centerIn: parent; visible: !slide.video && photo.status === Image.Loading }
                 Column {
-                    visible: slide.video || photo.status === Image.Error
+                    visible: (slide.video && film.failed) || (!slide.video && photo.status === Image.Error)
                     anchors.centerIn: parent
                     width: parent.width - 2 * Theme.margin
                     spacing: 10
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: slide.video ? "play_circle" : "broken_image"
+                        text: slide.video ? "videocam_off" : "broken_image"
                         font.family: "Material Symbols Rounded"; font.pixelSize: 64
                         color: Theme.dim
                     }
@@ -294,7 +391,7 @@ Item {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
-                        text: slide.video ? Lang.t("Видео пока не проигрывается", "Video playback is not here yet")
+                        text: slide.video ? Lang.t("Видео не открылось", "The video did not open")
                                           : Lang.t("Снимок не открылся", "The picture did not open")
                         font.family: Theme.soft
                         font.variableAxes: Theme.softAxes
@@ -310,6 +407,28 @@ Item {
         Item {
             width: 30; height: parent.height
             PointHandler { id: edge }
+        }
+
+        // справа внизу — удалить файл: сразу и навсегда, без вопроса. Круг с тёмной подложкой — виден на любом снимке
+        Item {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: Theme.margin - 6
+            anchors.bottomMargin: 36
+            width: 52; height: 52
+            Rectangle {
+                anchors.fill: parent; radius: width / 2
+                color: Qt.rgba(0, 0, 0, 0.45)
+                scale: delTap.pressed ? 0.88 : 1
+                Behavior on scale { NumberAnimation { duration: 90 } }
+                Text {
+                    anchors.centerIn: parent
+                    text: "delete"
+                    font.family: "Material Symbols Rounded"; font.pixelSize: 26
+                    color: Theme.text
+                }
+            }
+            TapHandler { id: delTap; margin: 8; onTapped: page.removeCurrent() }
         }
 
         // сверху по центру — когда снято. Снимок под надписью не затемнён и не размыт (просьба владельца 2 декабря

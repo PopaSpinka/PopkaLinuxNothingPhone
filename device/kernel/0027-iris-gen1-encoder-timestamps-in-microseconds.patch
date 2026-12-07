@@ -1,0 +1,57 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: iris: gen1 encoder: give the firmware frame times in microseconds
+
+The gen1 path passes vb2 timestamps (nanoseconds) to the firmware as they
+are. The firmware takes them as microseconds and paces the encoder's rate
+control by them (the stock Android driver sends 33333 per frame at 30 fps).
+With nanoseconds every frame looks 1000 times later than it is, each one
+gets a huge bit budget, and V4L2_CID_MPEG_VIDEO_BITRATE has almost no
+effect: 1, 4 and 16 Mbit/s gave the same stream size, camera video came out
+at 100-400 Mbit/s. The venus driver divides by NSEC_PER_USEC.
+
+Convert to microseconds on the way in and back on the way out (encoder
+only; the decoder just gets its timestamps back).
+
+Seen on the Nothing Phone (1), sc7280, vpu20 firmware (docs/CAMERA.md).
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -275,6 +275,7 @@
+ {
+ 	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt = {};
+ 	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt = {};
++	u64 ts_us;
+ 
+ 	if (inst->domain == DECODER) {
+ 		com_ip_pkt.shdr.hdr.size = sizeof(struct hfi_session_empty_buffer_compressed_pkt);
+@@ -297,8 +298,15 @@
+ 			sizeof(struct hfi_session_empty_buffer_uncompressed_pkt);
+ 		uncom_ip_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_EMPTY_BUFFER;
+ 		uncom_ip_pkt.shdr.session_id = inst->session_id;
+-		uncom_ip_pkt.time_stamp_hi = upper_32_bits(buf->timestamp);
+-		uncom_ip_pkt.time_stamp_lo = lower_32_bits(buf->timestamp);
++		/*
++		 * NAOMI: the firmware wants microseconds and paces its rate
++		 * control by them; vb2 timestamps are nanoseconds. Given
++		 * nanoseconds it sees frames 1000 times further apart and
++		 * ignores the target bitrate.
++		 */
++		ts_us = div_u64(buf->timestamp, NSEC_PER_USEC);
++		uncom_ip_pkt.time_stamp_hi = upper_32_bits(ts_us);
++		uncom_ip_pkt.time_stamp_lo = lower_32_bits(ts_us);
+ 		uncom_ip_pkt.view_id = 0;
+ 		uncom_ip_pkt.flags = buf->flags;
+ 		uncom_ip_pkt.mark_target = 0;
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -478,6 +478,9 @@
+ 	if (filled_len) {
+ 		timestamp_us = timestamp_hi;
+ 		timestamp_us = (timestamp_us << 32) | timestamp_lo;
++		/* NAOMI: the encoder was given microseconds; vb2 wants ns back */
++		if (inst->domain == ENCODER)
++			timestamp_us *= NSEC_PER_USEC;
+ 	} else {
+ 		if (inst->domain == DECODER && uncom_pkt->stream_id == 1 &&
+ 		    !inst->last_buffer_dequeued) {

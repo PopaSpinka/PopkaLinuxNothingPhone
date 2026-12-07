@@ -619,8 +619,20 @@ void Power::setScreenTimeout(int seconds)
 
 void Power::userActivity()
 {
-    if (m_screen == Screen::On && m_timeoutSec > 0)
+    if (m_keepAwake)
+        m_idle.stop();
+    else if (m_screen == Screen::On && m_timeoutSec > 0)
         m_idle.start(m_timeoutSec * 1000);
+}
+
+// Не гасить экран по таймеру (открыта «Камера»). Сняли — отсчёт без касаний начинается заново.
+void Power::setKeepAwake(bool on)
+{
+    if (on == m_keepAwake)
+        return;
+    m_keepAwake = on;
+    userActivity();
+    emit keepAwakeChanged();
 }
 
 // Яркость по восприятию: квадрат даёт ровный шаг ползунка; минимум 4 — экран не гаснет совсем.
@@ -667,11 +679,15 @@ bool Power::eventFilter(QObject *, QEvent *event)
             }
             return true;
         }
-        if (const int dir = volumeDirection(key)) {   // программам не отдаём; погашен или AOD — ничего, пока не смотрят стол
+        // программам не отдаём; погашен или AOD — громкость, только если звук идёт (решает служба), экран не будим;
+        // смотрят стол — как при включённом
+        if (const int dir = volumeDirection(key)) {
             if (awake())
                 userActivity();
             if (awake() || m_desk)
-                emit volumeKey(dir);
+                emit volumeKey(dir, key->isAutoRepeat());
+            else
+                emit volumeKeyDark(dir);
             return true;
         }
         userActivity();

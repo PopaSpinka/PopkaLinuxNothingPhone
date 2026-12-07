@@ -10,3 +10,7 @@ CONFIG_VIDEO_IMX766=m
 CONFIG_LEDS_AW21018=y
 # Вибромотор на PM8350B. Встроен для проверки через fastboot boot.
 CONFIG_INPUT_QCOM_SPMI_HAPTICS=y
+# «Чёрный ящик»: журнал ядра пишется в память, которая переживает перезагрузку (место ramoops@83a00000 в описании
+# телефона уже есть). После внезапной перезагрузки последние строки ядра — в /sys/fs/pstore (docs/DIAG.md).
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y

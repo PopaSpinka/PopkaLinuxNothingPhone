@@ -17,6 +17,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
+#include <QTimer>
 
 class Sensors : public BusObject, protected QDBusContext
 {
@@ -45,6 +46,7 @@ private slots:
 
 private:
     void update();                       // занять нужные датчики, отпустить ненужные
+    void syncAccel(bool timerFired = false);   // акселерометр: занять сразу (или после паузы), отпустить — позже
     void claim(bool &held, bool want, const char *claimMethod, const char *releaseMethod);
     void applyProxy(const QVariantMap &props);
     void applyPose();                    // положение из Orientation и Tilt прокси
@@ -56,4 +58,9 @@ private:
     bool m_accel = false, m_lightHeld = false;   // датчик занят у прокси
     QString m_proxyOrientation = QStringLiteral("undefined"), m_proxyTilt = QStringLiteral("undefined");
     QElapsedTimer m_lastMove;
+    // Акселерометр у прокси не дёргаем: libssc падает, если его отпустили и почти сразу заняли (6 декабря 2026,
+    // видео браузера на весь экран и обратно). Отпускаем через ACCEL_HOLD_MS после того, как он стал не нужен;
+    // занимаем не раньше ACCEL_GAP_MS после отпускания
+    QTimer m_accelLater;
+    QElapsedTimer m_accelReleased;
 };

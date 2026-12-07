@@ -10,6 +10,7 @@
 // «закрыть принудительно» (force_quit.h, docs/DESKTOP.md, «Закрыть принудительно»).
 #pragma once
 
+#include <QDBusContext>
 #include <QHash>
 #include <QObject>
 
@@ -21,9 +22,10 @@
 class QProcess;
 class QWaylandCompositor;
 
-class AppLauncher : public QObject
+class AppLauncher : public QObject, protected QDBusContext
 {
     Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.naomi.Shell.Apps")
 public:
     AppLauncher(const QString &waylandSocket, double density);
     // Закрыть все программы мягко (SIGTERM — успеют сохраниться), через 2 с — SIGKILL; затем allClosed().
@@ -71,7 +73,13 @@ public:
     // путь группы процесса pid в /sys/fs/cgroup (строка «0::/…» в /proc/pid/cgroup); процесса нет — пусто
     static QByteArray cgroupOf(qint64 pid);
 
+    // Сессионная шина, org.naomi.Shell /apps: программа телефона просит своё окно на весь экран — без строки
+    // состояния, от верхнего края (браузер: видео на весь экран, docs/WEB.md, «Видео на весь экран и поворот»).
+    // Чья просьба — по pid отправителя на шине; дальше — fullscreenRequested, решает ShellView
+    Q_SCRIPTABLE Q_SLOT void Fullscreen(bool on);
+
 signals:
+    void fullscreenRequested(qint64 pid, bool on);
     void exited(qint64 pid, const QString &app, int exitCode);
     // окно программы стола (Main.qml → Desktop.qml): QWaylandXdgToplevel и QWaylandXdgSurface
     void deskWindow(QObject *toplevel, QObject *xdgSurface);

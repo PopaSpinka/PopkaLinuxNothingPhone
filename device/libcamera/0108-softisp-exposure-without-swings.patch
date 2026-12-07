@@ -1,0 +1,325 @@
+Экспозиция без раскачки (naomi, 6 декабря 2026). docs/CAMERA.md, «Экспозиция без раскачки».
+
+Основная камера качала яркость: усиление прыгало 18 ↔ 9 каждые 8 кадров и не успокаивалось. Четыре причины,
+все найдены замером на телефоне:
+
+1. Перевод усиления IMX766 (правка 0104) был «1/640 дБ на код». Замер при неизменной выдержке: коды
+   12288 → 14336 → 15360 дают уровень сырого кадра ×2,0 и ×2,0 — как у датчиков Sony:
+   усиление = 16384 / (16384 − код). Старая формула считала эти шаги ×1,25 и потолок ×18 вместо ×64:
+   AGC промахивался в разы.
+2. CAMSS не сообщает о начале кадра, и простой конвейер писал настройки в датчик сразу, как их
+   выдаст IPA, — когда успеет программная обработка. DelayedControls при этом считал, что кадр n
+   получил отправленное за 2 кадра до него; на деле — на 1–4 кадра позже, смотря по очереди. AGC
+   судил кадр по чужой выдержке и перелетал. Теперь настройки ставятся в очередь и пишутся в конце
+   каждого сырого кадра (как по событию начала кадра), а статистика сверяется с номером кадра
+   датчика, не запроса. Замер после: выдержка и усиление видны ровно через 2 кадра у всех трёх
+   датчиков; imx471 эти числа получил (были пустые).
+3. IPA программной обработки брал режим датчика из init() — какой был при создании камеры — и не
+   обновлял: основная считала строку 7,71 мкс вместо 15,06, выдержку и длину кадра — вдвое неверно.
+   Теперь режим передаётся при каждой настройке (IPAConfigInfo.sensorInfo).
+4. Сглаживание AGC в libipa — 0,2 за кадр, а статистика у программной обработки раз в 4 кадра:
+   яркость догоняла сцену вчетверо медленнее задуманного. Скорость и разгон при запуске теперь
+   считаются в кадрах (setFramesPerUpdate).
+
+diff --git a/include/libcamera/ipa/softisp.mojom b/include/libcamera/ipa/softisp.mojom
+index 52f60d9..a5cf24c 100644
+--- a/include/libcamera/ipa/softisp.mojom
++++ b/include/libcamera/ipa/softisp.mojom
+@@ -10,6 +10,8 @@ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
+ 	libcamera.ControlInfoMap sensorControls;
++	/* naomi: the sensor mode of this configuration, not the one at init(). */
++	libcamera.IPACameraSensorInfo sensorInfo;
+ };
+ 
+ interface IPASoftIspInterface {
+diff --git a/src/ipa/libipa/agc.h b/src/ipa/libipa/agc.h
+index a5700d2..342619a 100644
+--- a/src/ipa/libipa/agc.h
++++ b/src/ipa/libipa/agc.h
+@@ -152,6 +152,13 @@ public:
+ 		     agc::FrameContext &frameContext, std::optional<ProcessParams> &&params,
+ 		     ControlList &metadata);
+ 
++	/* naomi: statistics come every \a frames frames (mean luminance only). */
++	void setFramesPerUpdate(unsigned int frames)
++	{
++		if (auto *impl = std::get_if<AgcMeanLuminance>(&impl_))
++			impl->setFramesPerUpdate(frames);
++	}
++
+ private:
+ 	void processFrameDuration(const agc::Session &session,
+ 				  agc::FrameContext &frameContext,
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index cdfca47..561b8b5 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -637,10 +637,15 @@ double AgcMeanLuminance::effectiveYTarget(double lux, double exposureCompensatio
+  */
+ utils::Duration AgcMeanLuminance::filterExposure(utils::Duration exposureValue)
+ {
+-	double speed = 0.2;
++	/*
++	 * naomi: 0.2 per frame. When calculateNewEv() only runs every
++	 * framesPerUpdate_ frames, one call has to cover them all, or the
++	 * exposure follows the scene that many times slower.
++	 */
++	double speed = 1.0 - std::pow(1.0 - 0.2, framesPerUpdate_);
+ 
+ 	/* Adapt instantly if we are in startup phase. */
+-	if (frameCount_ < kNumStartupFrames)
++	if (frameCount_ * framesPerUpdate_ < kNumStartupFrames)
+ 		speed = 1.0;
+ 
+ 	/*
+@@ -658,6 +663,19 @@ utils::Duration AgcMeanLuminance::filterExposure(utils::Duration exposureValue)
+ 	return filteredExposure_;
+ }
+ 
++/**
++ * \brief Tell how often calculateNewEv() runs
++ * \param[in] frames The number of frames between two calls, from 1
++ *
++ * naomi: the Software ISP gives statistics every few frames only. The filter
++ * speed and the start-up phase are counted in frames, so they are scaled by
++ * this number.
++ */
++void AgcMeanLuminance::setFramesPerUpdate(unsigned int frames)
++{
++	framesPerUpdate_ = std::max(1u, frames);
++}
++
+ /**
+  * \struct AgcMeanLuminance::Params
+  * \brief Collection of parameters for the mean luminance AGC algorithm
+diff --git a/src/ipa/libipa/agc_mean_luminance.h b/src/ipa/libipa/agc_mean_luminance.h
+index f799618..7f06ffc 100644
+--- a/src/ipa/libipa/agc_mean_luminance.h
++++ b/src/ipa/libipa/agc_mean_luminance.h
+@@ -77,6 +77,8 @@ public:
+ 
+ 	[[nodiscard]] Result calculateNewEv(const Params &params);
+ 
++	void setFramesPerUpdate(unsigned int frames);
++
+ 	double effectiveYTarget(double lux, double exposureCompensation) const;
+ 
+ private:
+@@ -92,6 +94,7 @@ private:
+ 	mutable bool luxWarningEnabled_;
+ 	Pwl relativeLuminanceTarget_;
+ 	uint64_t frameCount_;
++	unsigned int framesPerUpdate_ = 1;
+ 
+ 	std::vector<AgcConstraint> additionalConstraints_;
+ 	std::map<int32_t, std::vector<AgcConstraint>> constraintModes_;
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index fc79415..6267d12 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -680,7 +680,14 @@ class CameraSensorHelperImx766 : public CameraSensorHelper
+ public:
+ 	CameraSensorHelperImx766()
+ 	{
+-		gain_ = AnalogueGainExp{ 1.0, expGainDb(1.0 / 640.0) };
++		/*
++		 * naomi (2026-12-06): Sony register model, gain = 16384 / (16384 - code)
++		 * (code 15360 = 16x = 24 dB, 16128 = 64x = 36 dB, the driver's two
++		 * limits). Measured on the phone with fixed exposure: codes 12288,
++		 * 14336, 15360 give 2.0x, 2.0x steps in raw level, as this model says;
++		 * the 1/640 dB per code model said 1.25x and let the AGC overshoot.
++		 */
++		gain_ = AnalogueGainLinear{ 0, 16384, -1, 16384 };
+ 	}
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx766", CameraSensorHelperImx766)
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index f0c78f9..9516972 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -68,6 +68,7 @@ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &co
+ {
+ 	step_ = 0;
+ 	updates_ = 0;
++	agc_.setFramesPerUpdate(kStatPeriod);
+ 
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+@@ -123,9 +124,11 @@ void Agc::process(IPAContext &context,
+ 
+ 		/*
+ 		 * At start-up the AGC converges as fast as it can: apply the
+-		 * result directly. kNumStartupFrames in agc_mean_luminance.cpp.
++		 * result directly. kNumStartupFrames (10 frames) in
++		 * agc_mean_luminance.cpp, counted in statistics periods.
+ 		 */
+-		if (++updates_ <= 10 || fromExposure_ <= 0 || fromGain_ <= 0)
++		if (++updates_ <= (10 + kStatPeriod - 1) / kStatPeriod ||
++		    fromExposure_ <= 0 || fromGain_ <= 0)
+ 			step_ = kStatPeriod;
+ 		else
+ 			stepTowardsTarget(state);
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index 2addd4a..64f4a3c 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -211,6 +211,16 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
+ {
+ 	context_.sensorControls = configInfo.sensorControls;
+ 
++	/*
++	 * naomi (2026-12-06): the sensor information given to init() is the
++	 * mode the sensor happened to be in when the camera was created. A
++	 * configuration picks its own mode (Nothing Phone (1) main camera:
++	 * init saw 8192x6144 with 7.71 us lines, the stream ran 3712x2784
++	 * with 15.06 us lines), so exposure times and frame durations were
++	 * computed with the wrong line length. Take the configured one.
++	 */
++	context_.sensorInfo = configInfo.sensorInfo;
++
+ 
+ 	/* Clear the IPA context before the streaming session. */
+ 	context_.configuration = {};
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index e350ea7..5cf2479 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -192,7 +192,8 @@ class SimplePipelineHandler;
+ 
+ struct SimpleFrameInfo {
+ 	SimpleFrameInfo(uint32_t f, Request *r, bool m)
+-		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
++		: frame(f), request(r), metadataRequired(m), metadataProcessed(false),
++		  sensorSequence(f)
+ 	{
+ 	}
+ 
+@@ -200,6 +201,12 @@ struct SimpleFrameInfo {
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
++	/*
++	 * naomi: V4L2 sequence of the raw frame this request was made from.
++	 * Differs from the request sequence once the sensor has dropped a
++	 * frame; DelayedControls counts sensor frames.
++	 */
++	uint32_t sensorSequence;
+ };
+ 
+ class SimpleFrames
+@@ -977,6 +984,15 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		return;
+ 	}
+ 
++	/*
++	 * naomi: without a frame start event, the end of a raw frame is the
++	 * start of the next one. Write the queued sensor controls here, at a
++	 * fixed point of every frame, so DelayedControls knows which frame
++	 * gets them (see setSensorControls()).
++	 */
++	if (!frameStartEmitter_)
++		delayedCtrls_->applyControls(buffer->metadata().sequence + 1);
++
+ 	/*
+ 	 * Record the sensor's timestamp in the request metadata. The request
+ 	 * needs to be obtained from the user-facing buffer, as internal
+@@ -997,10 +1013,15 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		}
+ 	}
+ 
+-	if (request)
++	if (request) {
+ 		request->_d()->metadata().set(controls::SensorTimestamp,
+ 					      buffer->metadata().timestamp);
+ 
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info)
++			info->sensorSequence = buffer->metadata().sequence;
++	}
++
+ 	/*
+ 	 * Queue the captured and the request buffer to the converter or Software
+ 	 * ISP if format conversion is needed. If there's no queued request, just
+@@ -1086,8 +1107,12 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
++	/* naomi: the controls of the sensor frame the statistics come from. */
++	SimpleFrameInfo *info = frameInfo_.find(frame);
++	uint32_t sequence = info ? info->sensorSequence : frame;
++
+ 	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++			     delayedCtrls_->get(sequence));
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+@@ -1124,19 +1149,16 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ 		sensorOnly.set(id, value);
+ 	}
+ 
+-	delayedCtrls_->push(sensorOnly);
+ 	/*
+-	 * Directly apply controls now if there is no frameStart signal.
+-	 *
+-	 * \todo Applying controls directly not only increases the risk of
+-	 * applying them to the wrong frame (or across a frame boundary),
+-	 * but it also bypasses delayedCtrls_, creating AGC regulation issues.
+-	 * Both problems should be fixed.
++	 * naomi (2026-12-06): without a frameStart signal the controls used
++	 * to be written right here, whenever the IPA got to them. The frame
++	 * they reached then depended on how far behind the Software ISP was
++	 * (measured on Nothing Phone (1): 1 to 4 frames later than the
++	 * metadata said), and the AGC, judging frames by the wrong exposure,
++	 * overshot and swung. Now they are only queued and written at the end
++	 * of each raw frame (imageBufferReady()), like on a frame start event.
+ 	 */
+-	if (!frameStartEmitter_) {
+-		ControlList ctrls(sensorOnly);
+-		sensor_->setControls(&ctrls);
+-	}
++	delayedCtrls_->push(sensorOnly);
+ }
+ 
+ /* Retrieve all source pads connected to a sink pad through active routes. */
+@@ -1733,6 +1755,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		 * the lens and autofocus stays disabled.
+ 		 */
+ 		configInfo.sensorControls = data->swIsp_->sensorControls();
++		configInfo.sensorInfo = sensorInfo;
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+ 	}
+ }
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 2efb098..c30e8d8 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -301,6 +301,12 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		/*
++		 * naomi (2026-12-06): delays measured on Nothing Phone (1) with
++		 * the simple pipeline writing the controls at the end of each raw
++		 * frame: exposure and gain both show 2 frames later. Same for
++		 * s5kjn1 and imx766 below, as 0105 guessed.
++		 */
+ 		{ "imx471", {
+ 			.unitCellSize = { 1400, 1400 },
+ 			.testPatternModes = {
+@@ -310,7 +316,12 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
+ 				{ controls::draft::TestPatternModePn9, 4 },
+ 			},
+-			.sensorDelays = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2,
++			},
+ 		} },
+ 		{ "imx477", {
+ 			.unitCellSize = { 1550, 1550 },

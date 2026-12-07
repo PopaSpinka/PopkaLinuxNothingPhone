@@ -1,0 +1,450 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] DEBUG, not for release: venus firmware log at error level, encoder experiment switches
+
+Temporary (docs/CAMERA.md, "Video"): remove before any release build.
+Switches: V4L2 control 0x009818f0 on the encoder node (enc-probe -x).
+
+---
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -203,6 +203,7 @@
+ 	struct clk *clks[VIDC_CLKS_NUM_MAX];
+ 	struct clk *vcodec_clks[VIDC_VCODEC_CLKS_NUM_MAX];
+ 	struct clk *vcodec0_clks[VIDC_VCODEC_CLKS_NUM_MAX];
++	bool naomi_vcodec_held;	/* NAOMI DEBUG */
+ 	struct clk *vcodec1_clks[VIDC_VCODEC_CLKS_NUM_MAX];
+ 	struct icc_path *video_path;
+ 	struct icc_path *cpucfg_path;
+@@ -599,4 +600,6 @@
+ }
+ 
+ void venus_close_common(struct venus_inst *inst, struct file *filp);
++extern int venus_naomi_dbg;	/* NAOMI DEBUG switches */
++
+ #endif
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -258,6 +258,10 @@
+ 		buf->size = bufreq.size;
+ 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
+ 			     DMA_ATTR_NO_KERNEL_MAPPING;
++		/* NAOMI DEBUG 0x1: 1 MiB of slack the firmware is not told of */
++		if ((venus_naomi_dbg & 0x1) &&
++		    inst->session_type == VIDC_SESSION_TYPE_ENC)
++			buf->size += SZ_1M;
+ 		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
+ 					  buf->attrs);
+ 		if (!buf->va) {
+@@ -266,7 +270,7 @@
+ 		}
+ 
+ 		memset(&bd, 0, sizeof(bd));
+-		bd.buffer_size = buf->size;
++		bd.buffer_size = bufreq.size;
+ 		bd.buffer_type = buf->type;
+ 		bd.num_buffers = 1;
+ 		bd.device_addr = buf->da;
+@@ -1186,6 +1190,9 @@
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_set_work_mode);
+ 
++int venus_naomi_dbg;
++EXPORT_SYMBOL_GPL(venus_naomi_dbg);
++
+ int venus_helper_set_format_constraints(struct venus_inst *inst)
+ {
+ 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
+--- a/drivers/media/platform/qcom/venus/hfi_cmds.c
++++ b/drivers/media/platform/qcom/venus/hfi_cmds.c
+@@ -1334,6 +1334,21 @@
+ 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*cq);
+ 		break;
+ 	}
++	case 0x1011: {	/* NAOMI DEBUG: HFI_PROPERTY_PARAM_SECURE_SESSION */
++		struct hfi_enable *in = pdata, *en = prop_data;
++
++		en->enable = in->enable;
++		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*en);
++		break;
++	}
++	case 0x2205003:	/* NAOMI DEBUG: VENC_LTR_INFO, VENC_ROI_QP_EXTRADATA */
++	case 0x2205008: {
++		struct hfi_index_extradata_config *in = pdata, *ex = prop_data;
++
++		*ex = *in;
++		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*ex);
++		break;
++	}
+ 	case HFI_PROPERTY_PARAM_WORK_ROUTE: {
+ 		struct hfi_video_work_route *in = pdata, *wr = prop_data;
+ 
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -130,7 +130,7 @@
+ };
+ 
+ static bool venus_pkt_debug;
+-int venus_fw_debug = HFI_DEBUG_MSG_ERROR | HFI_DEBUG_MSG_FATAL;
++int venus_fw_debug = 0x3f;	/* NAOMI DEBUG: all firmware messages */
+ static bool venus_fw_low_power_mode = true;
+ static int venus_hw_rsp_timeout = 1000;
+ static bool venus_fw_coverage;
+@@ -482,6 +482,15 @@
+ 	}
+ 
+ 	writel(mask_val, wrapper_base + WRAPPER_INTR_MASK);
++	if (IS_V6(hdev->core)) {
++		/* NAOMI DEBUG: Android reg-presets <0xB0088 0x0 0x11> */
++		u32 ccc = readl(wrapper_base + 0x88);
++
++		dev_err(dev, "NAOMI boot: CORE_CLOCK_CONFIG %#x dbg %#x\n",
++			ccc, venus_naomi_dbg);
++		if (!(venus_naomi_dbg & 0x100))
++			writel(ccc & ~0x11, wrapper_base + 0x88);
++	}
+ 	if (IS_V1(hdev->core))
+ 		writel(1, cpu_cs_base + CPU_CS_SCIACMDARG3);
+ 
+@@ -985,20 +994,26 @@
+ 	return venus_iface_cmdq_write(hdev, &pkt, sync);
+ }
+ 
++static DEFINE_MUTEX(naomi_dbg_lock);
++
+ static void venus_flush_debug_queue(struct venus_hfi_device *hdev)
+ {
+ 	struct device *dev = hdev->core->dev;
+-	void *packet = hdev->dbg_buf;
++	u8 *packet = hdev->dbg_buf;
+ 
++	/* NAOMI DEBUG: firmware log at error level, so it reaches ramoops */
++	mutex_lock(&naomi_dbg_lock);
+ 	while (!venus_iface_dbgq_read(hdev, packet)) {
+-		struct hfi_msg_sys_coverage_pkt *pkt = packet;
++		struct hfi_msg_sys_coverage_pkt *pkt = (void *)packet;
+ 
+ 		if (pkt->hdr.pkt_type != HFI_MSG_SYS_COV) {
+-			struct hfi_msg_sys_debug_pkt *pkt = packet;
++			struct hfi_msg_sys_debug_pkt *pkt = (void *)packet;
+ 
+-			dev_dbg(dev, VDBGFW "%s", pkt->msg_data);
++			packet[IFACEQ_VAR_HUGE_PKT_SIZE - 1] = 0;
++			dev_err(dev, VDBGFW "%s", pkt->msg_data);
+ 		}
+ 	}
++	mutex_unlock(&naomi_dbg_lock);
+ }
+ 
+ static int venus_prepare_power_collapse(struct venus_hfi_device *hdev,
+@@ -1314,11 +1329,101 @@
+ 	} else if (session_type == VIDC_SESSION_TYPE_ENC) {
+ 		struct hfi_session_empty_buffer_uncompressed_plane0_pkt pkt;
+ 
++		int i;
++
+ 		ret = pkt_session_etb_encoder(&pkt, inst, in_frame);
+ 		if (ret)
+ 			return ret;
+ 
++		/*
++		 * NAOMI DEBUG: codec security registers the hypervisor is
++		 * expected to program (Radxa 2336772822ad). Each group has its
++		 * own switch, a forbidden read is a bus error:
++		 * 0x800 SID overrides, 0x4000 CP override and thresholds,
++		 * 0x2000 WRAPPER_SEC_CSR1 (bus error on this phone),
++		 * 0x1000 also write the values of that commit to the groups
++		 * selected.
++		 */
++		if (venus_naomi_dbg & 0x6800) {
++			void __iomem *b = hdev->core->base;
++			static const u32 thr[][2] = {
++				{ 0xc2024, 3 }, { 0xc2004, 0x540 },
++				{ 0xc2008, 0x10e }, { 0xc200c, 0x2e },
++				{ 0xc2018, 0xed8 }, { 0xc201c, 0x3138 },
++				{ 0xc2020, 0x640 },
++			};
++			bool wr = venus_naomi_dbg & 0x1000;
++			u32 v[17];
++
++			if (venus_naomi_dbg & 0x800) {
++				dev_err(hdev->core->dev, "NAOMI sec: reading SID\n");
++				usleep_range(20000, 21000);
++				for (i = 0; i <= 16; i++)
++					v[i] = readl(b + 0xc2040 + i * 4);
++				dev_err(hdev->core->dev, "NAOMI sec: SID %*ph\n",
++					(int)sizeof(v), v);
++				usleep_range(20000, 21000);
++				if (wr) {
++					for (i = 0; i <= 16; i++)
++						writel(i == 1 || i == 7 || i == 15,
++						       b + 0xc2040 + i * 4);
++					for (i = 0; i <= 16; i++)
++						v[i] = readl(b + 0xc2040 + i * 4);
++					dev_err(hdev->core->dev,
++						"NAOMI sec: SID now %*ph\n",
++						(int)sizeof(v), v);
++					usleep_range(20000, 21000);
++				}
++			}
++			if (venus_naomi_dbg & 0x4000) {
++				dev_err(hdev->core->dev, "NAOMI sec: reading CP\n");
++				usleep_range(20000, 21000);
++				dev_err(hdev->core->dev,
++					"NAOMI sec: CP_OVERRIDE %#x vp8 %#x vp9 %#x\n",
++					readl(b + 0xc2090), readl(b + 0xc2098),
++					readl(b + 0xc209c));
++				usleep_range(20000, 21000);
++				for (i = 0; i < 7; i++)
++					dev_err(hdev->core->dev,
++						"NAOMI sec: thr %#x = %#x\n",
++						thr[i][0], readl(b + thr[i][0]));
++				usleep_range(20000, 21000);
++				if (wr) {
++					writel(0, b + 0xc2090);
++					for (i = 0; i < 7; i++)
++						writel(thr[i][1], b + thr[i][0]);
++					writel(readl(b + 0xc2098) & ~1, b + 0xc2098);
++					writel(readl(b + 0xc209c) & ~1, b + 0xc209c);
++					dev_err(hdev->core->dev, "NAOMI sec: CP written\n");
++					usleep_range(20000, 21000);
++				}
++			}
++			if (venus_naomi_dbg & 0x2000) {
++				dev_err(hdev->core->dev, "NAOMI sec: reading CSR1\n");
++				usleep_range(20000, 21000);
++				dev_err(hdev->core->dev, "NAOMI sec: CSR1 %#x\n",
++					readl(b + 0xb1084));
++				if (wr)
++					writel(1, b + 0xb1084);
++				usleep_range(20000, 21000);
++			}
++		}
++
++		/* NAOMI DEBUG: what goes to the firmware, then listen to it */
++		venus_flush_debug_queue(hdev);
++		dev_err(hdev->core->dev,
++			"NAOMI ETB enc: dbg %#x addr %#x alloc %u filled %u offset %u flags %#x extra %#x\n",
++			venus_naomi_dbg, pkt.packet_buffer, pkt.alloc_len,
++			pkt.filled_len, pkt.offset, pkt.flags,
++			pkt.extradata_buffer);
++		dev_err(hdev->core->dev, "NAOMI ETB enc: CORE_CLOCK_CONFIG %#x\n",
++			readl(hdev->core->wrapper_base + 0x88));
+ 		ret = venus_iface_cmdq_write(hdev, &pkt, false);
++		for (i = 0; i < 300; i++) {
++			usleep_range(1000, 1500);
++			venus_flush_debug_queue(hdev);
++		}
++		dev_err(hdev->core->dev, "NAOMI ETB enc: survived 300 ms\n");
+ 	} else {
+ 		ret = -EINVAL;
+ 	}
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -13,6 +13,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ #include <linux/types.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+ #include "core.h"
+@@ -254,6 +255,11 @@
+ 	dev_dbg(core->dev, VDBGL "total: avg_bw: %u, peak_bw: %u\n",
+ 		total_avg, total_peak);
+ 
++	if (venus_naomi_dbg & 0x80) {	/* NAOMI DEBUG: Android's upper bound */
++		total_avg = kbps_to_icc(8000000);
++		total_peak = kbps_to_icc(8000000);
++		dev_err(core->dev, "NAOMI: video-mem vote 8000000 kbps\n");
++	}
+ 	return icc_set_bw(core->video_path, total_avg, total_peak);
+ }
+ 
+@@ -554,6 +560,12 @@
+ 	u32 val;
+ 	int ret;
+ 
++	/* NAOMI DEBUG: power domain stays under software control only with 0x200 */
++	if ((venus_naomi_dbg & 0x200) && !enable) {
++		dev_err(core->dev, "NAOMI: vcodec GDSC kept in SW mode\n");
++		return 0;
++	}
++
+ 	ret = dev_pm_genpd_set_hwmode(core->pmdomains->pd_devs[coreid], !enable);
+ 	if (ret == -EOPNOTSUPP) {
+ 		core->hwmode_dev = false;
+@@ -649,6 +661,16 @@
+ 		if (ret)
+ 			return ret;
+ 
++		if (venus_naomi_dbg & 0x8000) {	/* NAOMI DEBUG: as at boot */
++			const struct venus_resources *r = core->res;
++
++			ret = qcom_scm_mem_protect_video_var(r->cp_start,
++							     r->cp_size,
++							     r->cp_nonpixel_start,
++							     r->cp_nonpixel_size);
++			dev_err(core->dev, "NAOMI: protect_video_var again: %d\n", ret);
++		}
++
+ 		ret = vcodec_control_v4(core, VIDC_CORE_ID_1, false);
+ 		if (ret < 0)
+ 			return ret;
+@@ -828,6 +850,9 @@
+ 	}
+ 
+ done:
++	if ((venus_naomi_dbg & 0x10) &&
++	    inst->session_type == VIDC_SESSION_TYPE_ENC)
++		return 0;	/* NAOMI DEBUG: no VIDEOCORES_USAGE */
+ 	return hfi_session_set_property(inst, ptype, &cu);
+ }
+ 
+@@ -1182,7 +1207,31 @@
+ 		ret = core_clks_enable(core);
+ 		if (ret < 0 && pmctrl)
+ 			pm_runtime_put_sync(pmctrl);
++
++		/*
++		 * NAOMI DEBUG: as Android, power the codec core before the
++		 * firmware is started or resumed, so that what TZ programs
++		 * into its registers is not lost.
++		 */
++		if (!ret && core->pmdomains && core->res->vcodec_pmdomains_num > 1 &&
++		    !(venus_naomi_dbg & 0x400)) {
++			struct device *pd = core->pmdomains->pd_devs[1];
++			int r1, r2, r3;
++
++			r1 = pm_runtime_get_sync(pd);
++			r2 = dev_pm_genpd_set_hwmode(pd, false);
++			r3 = vcodec_clks_enable(core, core->vcodec0_clks);
++			core->naomi_vcodec_held = true;
++			dev_err(dev, "NAOMI: vcodec0 on before firmware: %d %d %d\n",
++				r1, r2, r3);
++		}
+ 	} else {
++		if (core->naomi_vcodec_held) {
++			core->naomi_vcodec_held = false;
++			vcodec_clks_disable(core, core->vcodec0_clks);
++			pm_runtime_put_sync(core->pmdomains->pd_devs[1]);
++		}
++
+ 		/* Drop the performance state vote */
+ 		if (core->opp_pmdomain)
+ 			dev_pm_opp_set_rate(dev, 0);
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -942,7 +942,8 @@
+ 	ltr_mode.ltr_count = ctr->ltr_count;
+ 	ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;
+ 	ltr_mode.trust_mode = 1;
+-	ret = hfi_session_set_property(inst, ptype, &ltr_mode);
++	ret = (venus_naomi_dbg & 0x8) ? 0 :
++		hfi_session_set_property(inst, ptype, &ltr_mode);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1034,10 +1035,39 @@
+ 	else if (ret)
+ 		return ret;
+ 
+-	ret = venus_helper_set_stride(inst, inst->out_width,
+-				      inst->out_height);
+-	if (ret)
+-		goto deinit;
++	if (!(venus_naomi_dbg & 0x40)) {
++		ret = venus_helper_set_stride(inst, inst->out_width,
++					      inst->out_height);
++		if (ret)
++			goto deinit;
++	}
++
++	if (venus_naomi_dbg & 0x2) {
++		struct hfi_enable sec = { .enable = 0 };
++
++		ret = hfi_session_set_property(inst, 0x1011, &sec);
++		dev_err(inst->core->dev, "NAOMI secure_session=0: %d\n", ret);
++	}
++
++	if (venus_naomi_dbg & 0x4) {
++		struct hfi_index_extradata_config ex = { .enable = 0 };
++
++		ex.index_extra_data_id = 0x2205003;
++		ret = hfi_session_set_property(inst, 0x2205003, &ex);
++		dev_err(inst->core->dev, "NAOMI ltr_info off: %d\n", ret);
++		ex.index_extra_data_id = 0x2205008;
++		ret = hfi_session_set_property(inst, 0x2205008, &ex);
++		dev_err(inst->core->dev, "NAOMI roi_qp off: %d\n", ret);
++	}
++
++	if (venus_naomi_dbg & 0x20) {
++		struct hfi_enable rt = { .enable = 1 };
++
++		ret = hfi_session_set_property(inst,
++					       HFI_PROPERTY_CONFIG_REALTIME,
++					       &rt);
++		dev_err(inst->core->dev, "NAOMI realtime: %d\n", ret);
++	}
+ 
+ 	ret = venus_helper_set_input_resolution(inst, inst->width,
+ 						inst->height);
+@@ -1147,6 +1177,8 @@
+ 		sizes[0] = venus_helper_get_framesz(inst->fmt_out->pixfmt,
+ 						    inst->out_width,
+ 						    inst->out_height);
++		if (venus_naomi_dbg & 0x1)
++			sizes[0] += SZ_1M;
+ 		inst->input_buf_size = sizes[0];
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+@@ -1157,6 +1189,8 @@
+ 						    inst->width,
+ 						    inst->height);
+ 		sizes[0] = max(sizes[0], inst->output_buf_size);
++		if (venus_naomi_dbg & 0x1)
++			sizes[0] += SZ_1M;
+ 		inst->output_buf_size = sizes[0];
+ 		break;
+ 	default:
+--- a/drivers/media/platform/qcom/venus/venc_ctrls.c
++++ b/drivers/media/platform/qcom/venus/venc_ctrls.c
+@@ -84,6 +84,18 @@
+ 	return ret;
+ }
+ 
++#define NAOMI_CID_DBG	(V4L2_CID_USER_BASE + 0xff0)
++
++static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl);
++static const struct v4l2_ctrl_ops venc_ctrl_ops;
++static const struct v4l2_ctrl_config naomi_dbg_cfg = {
++	.ops = &venc_ctrl_ops,
++	.id = NAOMI_CID_DBG,
++	.name = "NAOMI debug switches",
++	.type = V4L2_CTRL_TYPE_INTEGER,
++	.min = 0, .max = 0x1ffff, .step = 1, .def = 0,
++};
++
+ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct venus_inst *inst = ctrl_to_inst(ctrl);
+@@ -395,6 +407,11 @@
+ 			return ret;
+ 		break;
+ 
++	case NAOMI_CID_DBG:
++		/* 0 keeps the value (set on every open); 0x10000 clears */
++		if (ctrl->val)
++			venus_naomi_dbg = ctrl->val & 0xffff;
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -725,6 +742,8 @@
+ 				  BITRATE_STEP, BITRATE_DEFAULT);
+ 	}
+ 
++	v4l2_ctrl_new_custom(&inst->ctrl_handler, &naomi_dbg_cfg, NULL);
++
+ 	ret = inst->ctrl_handler.error;
+ 	if (ret)
+ 		goto err;

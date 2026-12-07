@@ -3,6 +3,7 @@
 // (softISP) — своей у нас нет. Камера включена, только пока её просят (setActive): экран камеры открыт и горит.
 // Вся работа с libcamera идёт в одном фоновом потоке (m_jobs), кадры приходят в потоке libcamera; оболочка не ждёт.
 // Снимок — JPEG в ~/Pictures/Camera (IMG_ГГГГММДД_ЧЧММСС.jpg) с датой съёмки в EXIF; его подхватывает «Галерея».
+// Видео — туда же, VID_ГГГГММДД_ЧЧММСС.mp4: кадры камеры сжимает аппаратный кодировщик (video_recorder.h), без звука.
 #pragma once
 
 #include <QImage>
@@ -31,6 +32,10 @@ class CameraDevice : public QObject
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameSizeChanged)   // кадр видоискателя (до поворота)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)        // код беды: "", "none", "busy", "fail"
     Q_PROPERTY(QUrl lastShot READ lastShot NOTIFY lastShotChanged)  // последний снимок этого запуска
+    Q_PROPERTY(bool canFocus READ canFocus NOTIFY focusChanged)     // у камеры есть автофокус (своя libcamera)
+    Q_PROPERTY(bool focusLocked READ focusLocked NOTIFY focusChanged)   // фокус наведён касанием и стоит
+    Q_PROPERTY(QString focusState READ focusState NOTIFY focusChanged)  // "", "scanning", "focused", "failed"
+    Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)   // идёт запись видео
 
 public:
     explicit CameraDevice(QObject *parent = nullptr);
@@ -46,10 +51,19 @@ public:
     QSize frameSize() const { return m_frameSize; }
     QString error() const { return m_error; }
     QUrl lastShot() const { return m_lastShot; }
+    bool canFocus() const { return m_canFocus; }
+    bool focusLocked() const { return m_focusLocked; }
+    QString focusState() const { return m_focusState; }
+    bool recording() const { return m_recording; }
 
     Q_INVOKABLE void setActive(bool on);   // включить или выключить камеру
     Q_INVOKABLE void shoot();              // снять фото
     Q_INVOKABLE void flip();               // следующая камера
+    Q_INVOKABLE void startRecording();     // начать запись видео с выбранной камеры
+    Q_INVOKABLE void stopRecording();      // остановить и дописать файл; итог — videoSaved или videoFailed
+    // Навести фокус на точку кадра (x, y — доли ширины и высоты кадра, как его отдаёт датчик: до поворота и
+    // зеркала) и оставить его там. Касание видоискателя; docs/CAMERA.md, «Фокус касанием».
+    Q_INVOKABLE void focusAt(qreal x, qreal y);
 
     QImage takeFrame(quint64 *serial);     // последний кадр видоискателя (для CameraView; из потока рисования)
 
@@ -61,9 +75,13 @@ signals:
     void frameSizeChanged();
     void errorChanged();
     void lastShotChanged();
+    void focusChanged();
     void frameReady();                     // новый кадр видоискателя
     void shotSaved(const QString &path);
     void shotFailed();
+    void recordingChanged();
+    void videoSaved(const QString &path);
+    void videoFailed();
 
 private:
     struct Private;
@@ -79,6 +97,10 @@ private:
     QSize m_frameSize;
     QString m_error;
     QUrl m_lastShot;
+    bool m_canFocus = false;
+    bool m_focusLocked = false;
+    QString m_focusState;
+    bool m_recording = false;
 
     void post(std::function<void()> ui);   // выполнить в потоке оболочки
 };

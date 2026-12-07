@@ -1,7 +1,7 @@
 // Галерея (docs/GALLERY.md): список фото и видео телефона и их уменьшенные копии для плиток. В QML — naomiGallery.
 // Берётся всё из папок «Изображения» и «Видео» владельца (~/Pictures, ~/Videos) вместе с вложенными папками:
-// фото — JPEG, PNG, GIF (что Qt на телефоне умеет читать), видео — MP4, MOV, MKV, WebM, 3GP (пока только в счёте и
-// плиткой-заглушкой: проигрывать нечем). Порядок — новые сверху; время фото — дата съёмки из самого файла (EXIF),
+// фото — JPEG, PNG, GIF (что Qt на телефоне умеет читать), видео — MP4, MOV, MKV, WebM, 3GP (плитка — первый
+// кадр, показ — VideoView, video_player.h). Порядок — новые сверху; время фото — дата съёмки из самого файла (EXIF),
 // нет её — время изменения файла. Папки читаются в фоновом потоке по rescan(); список сменился — revision растёт.
 // Плитка — «image://gallery/…» (адрес отдаёт thumb(i)): квадрат 384 × 384 из середины кадра, делается в фоне
 // один раз и лежит в ~/.cache/naomi/thumbs/ — дальше читается с диска за пару миллисекунд.
@@ -40,11 +40,12 @@ public:
     bool busy() const { return m_busy; }
 
     Q_INVOKABLE void rescan();
-    Q_INVOKABLE QString thumb(int i) const;   // адрес плитки; у видео — пусто
+    Q_INVOKABLE QString thumb(int i) const;   // адрес плитки; у видео — первый кадр
     Q_INVOKABLE QUrl url(int i) const;        // сам файл
     Q_INVOKABLE bool video(int i) const;
     Q_INVOKABLE double time(int i) const;     // мс с 1970 года — для new Date()
     Q_INVOKABLE QString name(int i) const;    // имя файла
+    Q_INVOKABLE bool remove(int i);           // стереть файл навсегда (не в корзину) вместе с его плиткой
 
     static QQmlImageProviderBase *thumbProvider();   // engine.addImageProvider("gallery", …); хозяин — движок
 

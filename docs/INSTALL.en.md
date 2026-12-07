@@ -166,7 +166,7 @@ Packages for building the shell:
 sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
   qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
   qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils qt6-qtwebengine-dev
+  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils ffmpeg-dev qt6-qtwebengine-dev
 ```
 
 Access to the screen, touch, and sound card without root, and services that keep running after SSH closes:
@@ -215,7 +215,7 @@ The tools assume the phone login is the same as your user name on the computer. 
 ## 8. Kernel with battery charge control and cameras (optional)
 
 The shell works without it, but the Battery page cannot control charging and no camera starts. A ready kernel package is attached
-to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r109.apk`). Put it into `images/` and run:
+to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r110.apk`). Put it into `images/` and run:
 
 ```bash
 NAOMI_SUDO=<password> tools/kernel install

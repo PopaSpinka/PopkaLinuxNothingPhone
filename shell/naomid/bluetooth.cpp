@@ -173,8 +173,10 @@ void Bluetooth::start()
                 m_devs[it.key()] = ifaces.value(DEVICE_IFACE).toMap();
             if (ifaces.contains(BATTERY_IFACE))
                 m_battery[it.key()] = ifaces.value(BATTERY_IFACE).toMap().value("Percentage").toInt();
-            if (ifaces.contains(TRANSPORT_IFACE))
+            if (ifaces.contains(TRANSPORT_IFACE)) {
                 transports.insert(it.key(), ifaces.value(TRANSPORT_IFACE));
+                m_transports.insert(it.key());
+            }
             if (it.key() == ADAPTER) {
                 const QVariantMap a = ifaces.value(ADAPTER_IFACE).toMap();
                 set("Powered", a.value("Powered").toBool());
@@ -190,6 +192,9 @@ void Bluetooth::start()
                 if (m_audio.isEmpty() && d.value("Paired").toBool() && (!connected || d.value("Connected").toBool())
                     && d.value("UUIDs").toStringList().contains(A2DP_SINK_UUID))
                     remember(d.value("Address").toString());
+        for (auto it = m_devs.cbegin(); it != m_devs.cend(); ++it)
+            if (it->value("Connected").toBool())
+                ensureMusic(it.key());
         scheduleAuto();
     });
     callAsync(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
@@ -235,8 +240,10 @@ void Bluetooth::onProps(const QDBusMessage &msg)
     for (const QString &key : gone)
         d.remove(key);
     // подключились наушники (колонка) — запомнить: их служба подключает сама
-    if (changed.value("Connected").toBool() && d.value("UUIDs").toStringList().contains(A2DP_SINK_UUID))
+    if (changed.value("Connected").toBool() && d.value("UUIDs").toStringList().contains(A2DP_SINK_UUID)) {
         remember(d.value("Address").toString());
+        ensureMusic(msg.path());
+    }
     bool shown = rssiStep(d) != step;
     for (const QString &key : changed.keys() + gone)
         shown = shown || kShown.contains(key);
@@ -252,8 +259,10 @@ void Bluetooth::onAdded(const QDBusMessage &msg)
         m_battery[path] = ifaces.value(BATTERY_IFACE).toMap().value("Percentage").toInt();
         m_publish.start();
     }
-    if (ifaces.contains(TRANSPORT_IFACE))
+    if (ifaces.contains(TRANSPORT_IFACE)) {
+        m_transports.insert(path);
         checkTransport(path, ifaces.value(TRANSPORT_IFACE).toMap());
+    }
     if (!ifaces.contains(DEVICE_IFACE))
         return;
     m_devs[path] = ifaces.value(DEVICE_IFACE).toMap();
@@ -266,6 +275,8 @@ void Bluetooth::onRemoved(const QDBusMessage &msg)
     const QStringList ifaces = plain(msg.arguments().value(1)).toStringList();
     if (ifaces.contains(BATTERY_IFACE) && m_battery.remove(path))
         m_publish.start();
+    if (ifaces.contains(TRANSPORT_IFACE))
+        m_transports.remove(path);
     if (!ifaces.contains(DEVICE_IFACE))
         return;
     m_devs.remove(path);
@@ -441,6 +452,7 @@ void Bluetooth::connectProfiles(const QString &address)
             return;
         }
         qCInfo(lcBt, "подключено: %s", qPrintable(address));
+        ensureMusic(pathOf(address));
         done(address);
     }, 30000);
 }
@@ -672,6 +684,26 @@ void Bluetooth::connectSink(const QString &devicePath, int tries)
         }
         m_fixing.remove(devicePath);
     }, 30000);
+}
+
+// Наушники на связи, а звука по Bluetooth нет. AeroFit 2 подключаются к телефону по LE (Bluetooth Low Energy — связь
+// для данных: сами, когда их достают из кейса, и при спаривании с телефона), а музыка идёт только по классическому
+// Bluetooth (A2DP) — его BlueZ после LE сам не поднимает: выхода у PulseAudio нет, звук остаётся в динамике (6 декабря
+// 2026). Через 4 с после подключения (устройство достраивает своё) транспорта звука у него нет — подключить A2DP самим
+void Bluetooth::ensureMusic(const QString &devicePath)
+{
+    QTimer::singleShot(4000, this, [this, devicePath] {
+        const QVariantMap d = m_devs.value(devicePath);
+        if (!d.value("Connected").toBool() || !d.value("UUIDs").toStringList().contains(A2DP_SINK_UUID)
+            || m_fixing.contains(devicePath))
+            return;
+        for (const QString &t : std::as_const(m_transports))
+            if (t.startsWith(devicePath + '/'))
+                return;
+        qCInfo(lcBt, "%s: на связи, но без звука (нет A2DP) — подключаю звук", qPrintable(d.value("Address").toString()));
+        m_fixing.insert(devicePath);
+        connectSink(devicePath, 3);
+    });
 }
 
 void Bluetooth::remember(const QString &address)

@@ -1,0 +1,1255 @@
+Спокойный автофокус (naomi, 7 декабря 2026). docs/CAMERA.md, «Спокойный автофокус».
+
+Жалоба владельца: у сверхширокой фокус всё время прыгает, а бывает — сбивается и не возвращается.
+Замер (33 положения объектива, кадр на каждое) и чтение кода показали три причины:
+
+- мерка резкости (сумма разностей яркости) в фокусе всего в 1,4 раза больше, чем в полном
+  размытии: большая её часть — шум датчика. Сдвиг объектива на шаг менял её на 10 %;
+- «сцена изменилась» решалось по этой же мерке: ушла на 20-25 % — поиск. Повёл телефон на
+  другой предмет — мерка другая, хотя фокус на месте; и каждый поиск начинался с дальнего
+  края хода, где всё размыто, и шёл проходом;
+- и наоборот: размытая сцена, у которой мерка случайно похожа на прежнюю резкую, поиска не
+  вызывала совсем — объектив оставался, где был.
+
+Теперь: мерка — сумма квадратов разностей (в фокусе в 3,2 раза больше, чем в размытии);
+«сцена изменилась» — ещё и по тому, как свет лежит по зонам кадра; непрерывный режим проход не
+делает, а пробует: маленький шаг в обе стороны от места, где стоит объектив. Одна сторона резче —
+идёт туда, пока резче; обе хуже — стоит в вершине; разницы нет — возвращается на бесконечность и
+пробует там, а на бесконечности — один раз идёт к ближнему краю (вдруг предмет вплотную).
+Фокус по касанию (проход всего хода) — как был. Новая настройка: probe (первый шаг пробы).
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index e9bda06..2447ca5 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -80,6 +80,15 @@ struct SwIspStats {
+ 	 *        same units as \a afSharpness
+ 	 */
+ 	std::array<uint64_t, kAfZones * kAfZones> afLuma;
++	/**
++	 * \brief Sum of the squares of the luminance differences \a afSharpness
++	 *        sums: strong edges count for more than noise does
++	 */
++	std::array<uint64_t, kAfZones * kAfZones> afSquares;
++	/**
++	 * \brief Number of samples summed in every zone
++	 */
++	std::array<uint32_t, kAfZones * kAfZones> afSamples;
+ 	/**
+ 	 * \brief Zone row of the line the statistics code is working on
+ 	 */
+diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
+index 63417d2..d44f545 100644
+--- a/src/ipa/softisp/algorithms/af.cpp
++++ b/src/ipa/softisp/algorithms/af.cpp
+@@ -6,14 +6,31 @@
+  * actuator still takes blurred pictures unless something drives the lens.
+  *
+  * Contrast detection can tell how sharp the picture is at the current lens
+- * position, but not which way the focus lies. Measured on the Nothing Phone (1)
+- * (docs/CAMERA.md, «Автофокус»), the sharpness against lens position has one
+- * narrow peak, and the lens codes on the far side of infinity are useless. So
+- * this scans: it starts at the far end of the useful range, steps towards the
+- * near end, stops as soon as the picture has clearly got worse after a peak,
+- * and puts the lens at the top of a parabola through the best position and its
+- * two neighbours. That finds a peak narrower than the step at a few steps' cost,
+- * and a hill climb could not: it wanders on the flat parts of the curve.
++ * position, but not which way the focus lies, nor whether a different picture
++ * is a sharp view of something plain or a blurred view of something detailed.
++ * The only way to know is to move the lens and look. So the question is how to
++ * do that without the user seeing it (naomi, 2026-12-07; docs/CAMERA.md,
++ * «Спокойный автофокус»):
++ *
++ * - Continuous mode never sweeps the range to find out. When the scene has
++ *   changed and is steady again, it probes: one small step to each side of
++ *   where the lens is, a softening too slight to notice.
++ *     - one side is sharper: it climbs that way while the picture improves;
++ *     - both are worse: the lens is at the peak, and goes to the top of the
++ *       parabola through the three measurements;
++ *     - no difference, even with a wider probe: there is no focus to be had
++ *       around here. Away from infinity, the lens goes back to infinity (the
++ *       best guess for any scene) and probes there. At infinity, it steps
++ *       towards the near end once, looking for something close; a scene with
++ *       nothing to focus on does not show that sweep.
++ * - "The scene has changed" is the sharpness leaving a band around what it was
++ *   after focusing, or the light moving between the zones of the frame. The
++ *   second catches what the first cannot: a blurred scene that happens to
++ *   measure like the sharp one before it, which used to leave the lens stuck.
++ * - Sharpness is the sum of squared luminance differences over the square of
++ *   the luminance. Measured on the ultra-wide: in focus it reads 3.2 times
++ *   what it does far out of focus; the sum of absolute differences used before
++ *   read 1.4 times, most of it sensor noise.
+  *
+  * The sharpness is summed over zones of a grid (SwIspStats::kAfZones): the
+  * middle half of the frame in continuous mode, or the zones under the
+@@ -32,12 +49,16 @@
+  * Tuning (all optional, lens codes of the actuator):
+  *   infinity:     code that focuses at infinity; LensPosition 0, and where the
+  *                 lens waits when no focus is found
+- *   far:          where a scan starts (a little beyond infinity, for spread
+- *                 between phones and lens sag with the camera pointing up)
+- *   near:         where a scan ends: the closest focus worth having
+- *   step:         scan step
++ *   far:          the far end of the useful range (a little beyond infinity,
++ *                 for spread between phones and lens sag)
++ *   near:         the near end: the closest focus worth having
++ *   step:         scan step, and the longest step of a climb
++ *   probe:        the first, smallest step of a probe (3/8 of step)
+  *   settleFrames: frames from a lens move to the first frame that shows it
+  *                 (twice that after a jump longer than a step)
++ *   creepFrames:  for an actuator that gets there fast and then creeps: frames
++ *                 after a search with a jump longer than a step, at which the
++ *                 focus is probed once more (0: never)
+  */
+ 
+ #include "af.h"
+@@ -51,8 +72,6 @@
+ #include <libcamera/control_ids.h>
+ #include <libcamera/geometry.h>
+ 
+-#include "libcamera/internal/software_isp/swisp_stats.h"
+-
+ namespace libcamera {
+ 
+ namespace ipa::softisp::algorithms {
+@@ -64,23 +83,42 @@ namespace {
+ /* Frames to wait at start-up, for the exposure to get somewhere near right */
+ constexpr uint32_t kStartupFrames = 8;
+ /* A scan whose best is not this much above its worst found nothing to focus on */
+-constexpr double kMinContrast = 1.05;
++constexpr double kMinContrast = 1.15;
+ /* The scan stops when the picture is this much worse than the best so far... */
+-constexpr double kPassedPeak = 0.80;
++constexpr double kPassedPeak = 0.60;
+ /* ...or this much worse twice in a row */
+-constexpr double kPassedPeakTwice[] = { 0.95, 0.90 };
++constexpr double kPassedPeakTwice[] = { 0.90, 0.80 };
+ /* The fitted peak has to be at least this sharp against the best measured */
+-constexpr double kVerify = 0.95;
++constexpr double kVerify = 0.90;
++/* Probe: a side this much sharper than the origin is the way to go... */
++constexpr double kBetter = 1.04;
++/* ...as is the sharper of two sides that differ by this much of the origin... */
++constexpr double kSlope = 0.05;
++/* ...and a side this much softer, with neither sharper, means the origin is the peak */
++constexpr double kWorse = 0.97;
++/* The deepest fall a wide probe is asked to show */
++constexpr double kDeepest = 0.25;
++/* A climb stops at a position this much softer than the best, or the second softer one */
++constexpr double kClimbDrop = 0.90;
++/*
++ * Continuous mode looks at the focus again when the sharpness has left this
++ * band around what it was after focusing, or this much of the light has moved
++ * between the zones of the frame...
++ */
++constexpr double kChangedBelow = 0.70;
++constexpr double kChangedAbove = 1.40;
++constexpr double kPatternChanged = 0.10;
+ /*
+- * Continuous mode: focus again when the sharpness has moved this far from what
+- * it was right after focusing, for kChangedFor statistics in a row, and is
+- * steady again (within kSteady of the previous statistics), so that the lens
+- * does not chase while the phone is still moving.
++ * ...and the picture is steady: kSteadyFor statistics in a row within this of
++ * the ones before, so that the lens does not chase while the phone moves.
+  */
+-constexpr double kChangedBelow = 0.80;
+-constexpr double kChangedAbove = 1.25;
+-constexpr unsigned int kChangedFor = 3;
+-constexpr double kSteady = 0.08;
++constexpr double kSteadyFom = 0.06;
++constexpr double kSteadyPattern = 0.03;
++constexpr unsigned int kSteadyFor = 2;
++/* Frames of rest after a search */
++constexpr uint32_t kHoldoff = 30;
++/* A search during which the scene moved is repeated, this many times at most */
++constexpr unsigned int kMovedRetries = 2;
+ 
+ constexpr unsigned int kZones = SwIspStats::kAfZones;
+ constexpr unsigned int kWindowUnits = 65535;
+@@ -124,7 +162,9 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
+ 	far_ = get("far");
+ 	near_ = get("near");
+ 	step_ = get("step");
++	probeStep_ = get("probe");
+ 	settleFrames_ = tuningData["settleFrames"].get<uint32_t>().value_or(3);
++	creepFrames_ = tuningData["creepFrames"].get<uint32_t>().value_or(0);
+ 
+ 	/*
+ 	 * LensPosition is the fraction of the way from infinity (0) to the
+@@ -149,6 +189,7 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
+ 	return 0;
+ }
+ 
++
+ int Af::configure(IPAContext &context,
+ 		  [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+@@ -171,7 +212,7 @@ int Af::configure(IPAContext &context,
+ 		return 0;
+ 	}
+ 
+-	/* Untuned: scan the whole range, and take its start for infinity. */
++	/* Untuned: the whole range, and its start for infinity. */
+ 	auto pick = [&](int32_t value, int32_t fallback) {
+ 		return value >= 0 ? std::clamp(value, min_, max_) : fallback;
+ 	};
+@@ -184,6 +225,7 @@ int Af::configure(IPAContext &context,
+ 		near_ = max_;
+ 	}
+ 	step_ = step_ > 0 ? step_ : std::max<int32_t>((near_ - far_) / 12, 1);
++	probeStep_ = std::clamp<int32_t>(probeStep_ > 0 ? probeStep_ : step_ * 3 / 8, 1, step_);
+ 
+ 	af.available = true;
+ 	af.min = min_;
+@@ -191,52 +233,50 @@ int Af::configure(IPAContext &context,
+ 
+ 	LOG(IPASoftAf, Debug)
+ 		<< "Lens " << min_ << "-" << max_ << ": infinity " << infinity_
+-		<< ", scan " << far_ << "-" << near_ << " by " << step_
+-		<< ", settle " << settleFrames_ << " frames";
++		<< ", range " << far_ << "-" << near_ << ", step " << step_
++		<< ", probe " << probeStep_ << ", settle " << settleFrames_
++		<< " frames, creep " << creepFrames_;
+ 
+ 	continuous_ = true;
++	scanDue_ = false;
+ 	metering_ = controls::AfMeteringAuto;
+ 	windowZones_ = 0;
++	zones_ = centreZones();
++	fullScan_ = false;
++	samples_.clear();
++	havePrev_ = false;
++	steady_ = 0;
++	moved_ = 0;
++	holdUntil_ = 0;
++	recheckAt_ = 0;
++	longMove_ = false;
+ 
+ 	/*
+-	 * naomi (2026-12-07): every start used to send the lens to the far
+-	 * end (where nothing is sharp), keep it there while the exposure
+-	 * settled, and scan: half a second of blur and a focus sweep each
+-	 * time the camera opened, also when it was pointed at the very same
+-	 * scene it had just focused on.
+-	 *
+ 	 * Closing and opening the camera is no reason to focus again; a
+ 	 * changed scene is. So a session that ended focused in continuous
+ 	 * mode is carried on: the lens is put back where it was, and the
+-	 * sharpness it had there is the reference watch() compares with. Same
+-	 * scene: the picture is sharp from the first frame and the lens does
+-	 * not move. Different scene: watch() sees it and scans, by the same
+-	 * rule as when the scene changes while the camera is open.
++	 * picture it had there is what watch() compares with. Same scene:
++	 * sharp from the first frame, and the lens does not move. Different
++	 * scene: watch() sees it and looks at the focus, by the same rule as
++	 * when the scene changes while the camera is open.
++	 *
++	 * Nothing to carry on from: the lens waits where the picture is most
++	 * likely sharp (where it last focused, else infinity), and the focus
++	 * is looked at once the exposure has settled.
+ 	 */
++	position_ = remembered_ ? std::clamp(lastPosition_, min_, max_) : infinity_;
++	moveTo(context, 0, position_);
+ 	if (remembered_ && lastFom_ > 0.0) {
+-		position_ = std::clamp(lastPosition_, min_, max_);
+-		moveTo(context, 0, position_);
+-		zones_ = centreZones();
+-		fullScan_ = false;
+ 		state_ = lastState_;
+ 		refFom_ = lastFom_;
+-		prevFom_ = 0.0;
+-		changed_ = 0;
++		refPattern_ = lastPattern_;
++		check_ = false;
+ 		LOG(IPASoftAf, Debug)
+ 			<< "Carrying on at " << position_ << ", sharpness " << refFom_;
+-		scanAtStart_ = false;
+ 	} else {
+-		/*
+-		 * Nothing to carry on from: a scan it is. While the exposure
+-		 * settles the lens waits where the picture is most likely
+-		 * sharp (where it last focused, else infinity), not at the
+-		 * far end of the scan.
+-		 */
+-		position_ = remembered_ ? std::clamp(lastPosition_, min_, max_) : infinity_;
+-		moveTo(context, 0, position_);
+-		scan_.clear();
+-		state_ = State::Scanning;
+-		scanAtStart_ = true;
++		state_ = State::Focused;
++		refFom_ = 0.0;
++		check_ = true;
+ 	}
+ 	movedAt_ = kStartupFrames;
+ 
+@@ -250,27 +290,23 @@ void Af::moveTo(IPAContext &context, uint32_t frame, int32_t position)
+ 	position = std::clamp(position, min_, max_);
+ 
+ 	/*
+-	 * A long jump rings: measured on the ultra-wide, the peak after a jump
+-	 * of three steps read 7 % soft three frames on, 3 % seven frames on.
++	 * A long jump takes longer: measured on the ultra-wide, the peak after
++	 * a jump of three steps read 7 % soft three frames on, 3 % seven
++	 * frames on; after a jump back from the near end (nine steps) it read
++	 * 30 % soft eight frames on, and right ten frames on.
+ 	 */
+-	settleFor_ = std::abs(position - position_) > step_ ? 2 * settleFrames_
+-								: settleFrames_;
++	const int32_t jump = std::abs(position - position_);
++	if (jump > step_)
++		longMove_ = true;
++	settleFor_ = jump > 3 * step_ ? 4 * settleFrames_
++		   : jump > step_ ? 2 * settleFrames_
++		   : settleFrames_;
+ 	position_ = position;
+ 	af.position = position_;
+ 	af.pending = true;
+ 	movedAt_ = frame;
+ }
+ 
+-void Af::startScan(IPAContext &context, uint32_t frame)
+-{
+-	scanAtStart_ = false;
+-	scan_.clear();
+-	zones_ = metering_ == controls::AfMeteringWindows && windowZones_ ? windowZones_ : centreZones();
+-	fullScan_ = !continuous_ && zones_ == windowZones_;
+-	state_ = State::Scanning;
+-	moveTo(context, frame, far_);
+-}
+-
+ void Af::settle(IPAContext &context, uint32_t frame, int32_t position, State state)
+ {
+ 	if (position != position_)
+@@ -278,7 +314,51 @@ void Af::settle(IPAContext &context, uint32_t frame, int32_t position, State sta
+ 	state_ = state;
+ 	/* The next measurement, taken at the final position, is the reference. */
+ 	refFom_ = 0.0;
+-	changed_ = 0;
++}
++
++/* The end of every search, wherever it left the lens */
++void Af::searchDone(uint32_t frame, const Measurement &m)
++{
++	holdUntil_ = frame + kHoldoff;
++	havePrev_ = false;
++	steady_ = 0;
++
++	/*
++	 * Measured on the main camera (AK7377 driven as an AK7375): the lens
++	 * is within sight of a new position in a tenth of a second, and then
++	 * creeps for a second more, the sharpness with it by 5-10 %. A search
++	 * that jumped found the peak of a lens still on its way: probe again
++	 * when it has arrived. The probe's own steps are too short to creep.
++	 */
++	recheckAt_ = creepFrames_ && longMove_ && state_ == State::Focused
++			   ? frame + creepFrames_ : 0;
++	longMove_ = false;
++
++	if (!continuous_)
++		return;
++
++	/*
++	 * A scene that moved while the lens was looking for the focus gave
++	 * measurements of different pictures: the answer may be wrong. Look
++	 * again once it is steady, but not for ever: a scene that will not
++	 * hold still gets the answer it got.
++	 */
++	const double moved = patternDistance(m.pattern, startPattern_);
++	if (moved > kPatternChanged && moved_ < kMovedRetries) {
++		moved_++;
++		check_ = true;
++		LOG(IPASoftAf, Debug)
++			<< "Scene moved during the search (" << moved << "), looking again";
++	} else {
++		moved_ = 0;
++	}
++}
++
++void Af::lookAgain([[maybe_unused]] uint32_t frame)
++{
++	check_ = true;
++	holdUntil_ = 0;
++	moved_ = 0;
+ }
+ 
+ void Af::queueRequest(IPAContext &context, const uint32_t frame,
+@@ -314,6 +394,7 @@ void Af::queueRequest(IPAContext &context, const uint32_t frame,
+ 		switch (mode.value()) {
+ 		case controls::AfModeManual:
+ 			continuous_ = false;
++			scanDue_ = false;
+ 			state_ = State::Manual;
+ 			break;
+ 		case controls::AfModeAuto:
+@@ -323,11 +404,17 @@ void Af::queueRequest(IPAContext &context, const uint32_t frame,
+ 			break;
+ 		default:
+ 			if (!continuous_ || state_ == State::Manual || state_ == State::Idle) {
+-				continuous_ = true;
+ 				LOG(IPASoftAf, Debug) << "Continuous autofocus";
+-				startScan(context, frame);
++				continuous_ = true;
++				zones_ = metering_ == controls::AfMeteringWindows && windowZones_
++					       ? windowZones_ : centreZones();
++				fullScan_ = false;
++				state_ = State::Focused;
++				refFom_ = 0.0;
++				havePrev_ = false;
++				steady_ = 0;
++				lookAgain(frame);
+ 			}
+-			continuous_ = true;
+ 			break;
+ 		}
+ 	}
+@@ -352,104 +439,418 @@ void Af::queueRequest(IPAContext &context, const uint32_t frame,
+ 
+ 	if (trigger.value() == controls::AfTriggerStart) {
+ 		LOG(IPASoftAf, Debug) << "Focus triggered";
+-		startScan(context, frame);
+-	} else if (trigger.value() == controls::AfTriggerCancel && !continuous_ &&
+-		   (state_ == State::Scanning || state_ == State::Verifying)) {
+-		state_ = State::Idle;
++		/*
++		 * Started in process(): the frame here is the one the request
++		 * is for, some frames ahead of the one being looked at, and a
++		 * lens moved "then" would be measured before it has moved.
++		 */
++		if (continuous_)
++			lookAgain(frame);
++		else
++			scanDue_ = true;
++	} else if (trigger.value() == controls::AfTriggerCancel && !continuous_) {
++		scanDue_ = false;
++		if (state_ == State::Scanning || state_ == State::Verifying ||
++		    state_ == State::Refining || state_ == State::Probing ||
++		    state_ == State::Climbing)
++			state_ = State::Idle;
++	}
++}
++
++Af::Measurement Af::measure(const SwIspStats *stats) const
++{
++	Measurement m;
++	uint64_t squares = 0;
++	uint64_t luma = 0;
++	uint64_t samples = 0;
++	uint64_t total = 0;
++
++	for (unsigned int z = 0; z < kZones * kZones; z++) {
++		total += stats->afLuma[z];
++		if (!(zones_ & (uint64_t(1) << z)))
++			continue;
++		squares += stats->afSquares[z];
++		luma += stats->afLuma[z];
++		samples += stats->afSamples[z];
++	}
++
++	/*
++	 * Mean squared difference over the squared mean luminance: the AGC
++	 * keeps working while the lens moves, and a brighter frame must not
++	 * rank above a sharper one.
++	 */
++	if (luma)
++		m.fom = static_cast<double>(squares) * samples /
++			(static_cast<double>(luma) * luma);
++	if (total)
++		for (unsigned int z = 0; z < kZones * kZones; z++)
++			m.pattern[z] = static_cast<float>(static_cast<double>(stats->afLuma[z]) / total);
++
++	return m;
++}
++
++/* The share of the light that sits in other zones: 0 the same picture, 1 no overlap */
++double Af::patternDistance(const Pattern &a, const Pattern &b)
++{
++	double d = 0.0;
++	for (unsigned int z = 0; z < a.size(); z++)
++		d += std::abs(a[z] - b[z]);
++	return d / 2;
++}
++
++void Af::watch(IPAContext &context, uint32_t frame, const Measurement &m)
++{
++	const bool steady = havePrev_ && prev_.fom > 0.0 &&
++			    std::abs(m.fom / prev_.fom - 1.0) < kSteadyFom &&
++			    patternDistance(m.pattern, prev_.pattern) < kSteadyPattern;
++	prev_ = m;
++	havePrev_ = true;
++	steady_ = steady ? steady_ + 1 : 0;
++
++	if (!check_) {
++		if (refFom_ <= 0.0) {
++			refFom_ = m.fom;
++			refPattern_ = m.pattern;
++			return;
++		}
++
++		const double ratio = m.fom / refFom_;
++		const double moved = patternDistance(m.pattern, refPattern_);
++		LOG(IPASoftAf, Debug)
++			<< "Frame " << frame << ", lens " << position_ << ": sharpness "
++			<< m.fom << " (" << ratio << " of focused), scene moved "
++			<< moved << ", steady " << steady_;
++		if (ratio >= kChangedBelow && ratio <= kChangedAbove && moved <= kPatternChanged)
++			return;
++	}
++
++	if (steady_ < kSteadyFor || frame < holdUntil_)
++		return;
++
++	startProbe(context, frame, m, Probe::Fresh);
++}
++
++/* One step to the given side of the probe's origin; false if there is no room */
++bool Af::probeMove(IPAContext &context, uint32_t frame, int direction)
++{
++	const int32_t target = std::clamp(origin_ + direction * probe_, far_, near_);
++	if (target == origin_)
++		return false;
++	for (const auto &s : samples_)
++		if (s.first == target)
++			return false;
++	moveTo(context, frame, target);
++	return true;
++}
++
++void Af::startProbe(IPAContext &context, uint32_t frame, const Measurement &m, Probe kind)
++{
++	if (kind == Probe::Fresh) {
++		wentHome_ = false;
++		swept_ = false;
++		refined_ = false;
++		startPattern_ = m.pattern;
++		longMove_ = false;
++		recheckAt_ = 0;
++	}
++	/* Refining a position a search arrived at: the lens stays around it */
++	refine_ = kind == Probe::Refine;
++	if (refine_)
++		refined_ = true;
++	check_ = false;
++	samples_.clear();
++	samples_.emplace_back(position_, m.fom);
++	origin_ = position_;
++	originFom_ = m.fom;
++	probe_ = probeStep_;
++	probeSecond_ = false;
++	sideFom_[0] = sideFom_[1] = -1.0;
++	/* First towards infinity: that is where the focus mostly is */
++	probeDir_ = origin_ > infinity_ ? -1 : 1;
++	state_ = State::Probing;
++
++	LOG(IPASoftAf, Debug)
++		<< "Frame " << frame << ": probing around " << origin_
++		<< " (sharpness " << originFom_ << ")";
++
++	if (probeMove(context, frame, probeDir_))
++		return;
++	probeSecond_ = true;
++	if (probeMove(context, frame, -probeDir_))
++		return;
++
++	settle(context, frame, position_, refine_ ? State::Focused : State::Failed);
++	searchDone(frame, m);
++}
++
++void Af::climbFrom(IPAContext &context, uint32_t frame, const Measurement &m, int32_t from, int direction)
++{
++	climbDir_ = direction;
++	climbAt_ = from;
++	climbStep_ = probe_;
++	climbWorse_ = 0;
++	state_ = State::Climbing;
++	if (!climbOn(context, frame))
++		finish(context, frame, m, false);
++}
++
++void Af::probed(IPAContext &context, uint32_t frame, const Measurement &m)
++{
++	const int side = position_ > origin_ ? 1 : 0;
++
++	samples_.emplace_back(position_, m.fom);
++	sideFom_[side] = m.fom;
++	LOG(IPASoftAf, Debug)
++		<< "Frame " << frame << ", lens " << position_ << ": sharpness " << m.fom
++		<< " (" << (originFom_ > 0.0 ? m.fom / originFom_ : 0.0) << " of " << origin_ << ")";
++
++	if (m.fom > originFom_ * kBetter) {
++		climbFrom(context, frame, m, position_, side ? 1 : -1);
++		return;
++	}
++
++	if (!probeSecond_) {
++		probeSecond_ = true;
++		if (probeMove(context, frame, -probeDir_))
++			return;
++	}
++
++	/*
++	 * Both sides measured, or the one there is room for, and neither is
++	 * clearly better. On a slope one is a little better and the other a
++	 * little worse: the difference between them tells. At a peak neither
++	 * is better, and one clearly worse shows its curve: the parabola will
++	 * say where on it the lens is.
++	 */
++	const double lo = sideFom_[0] < 0.0 ? sideFom_[1]
++			: sideFom_[1] < 0.0 ? sideFom_[0] : std::min(sideFom_[0], sideFom_[1]);
++	const double hi = std::max(sideFom_[0], sideFom_[1]);
++	if (hi > originFom_ && hi - lo > originFom_ * kSlope) {
++		const int up = sideFom_[1] > sideFom_[0] ? 1 : -1;
++		climbFrom(context, frame, m, origin_ + up * probe_, up);
++		return;
++	}
++	/*
++	 * A real peak falls away with the square of the distance; noise does
++	 * not. So a wider probe has to show a deeper fall to count: measured
++	 * on the main camera, far out of focus, both sides of a probe twice
++	 * as wide read 3-5 % low, and that was no peak.
++	 */
++	const double reach = static_cast<double>(probe_) / probeStep_;
++	const double fall = std::min((1.0 - kWorse) * reach * reach, kDeepest);
++	if (hi <= originFom_ && lo < originFom_ * (1.0 - fall)) {
++		finish(context, frame, m, false);
++		return;
++	}
++
++	/* No telling yet: reach further */
++	if (probe_ < step_) {
++		probe_ = std::min(probe_ * 2, step_);
++		sideFom_[0] = sideFom_[1] = -1.0;
++		probeSecond_ = false;
++		if (probeMove(context, frame, probeDir_))
++			return;
++		probeSecond_ = true;
++		if (probeMove(context, frame, -probeDir_))
++			return;
+ 	}
++
++	if (refine_) {
++		settle(context, frame, origin_, State::Focused);
++		searchDone(frame, m);
++		return;
++	}
++
++	/*
++	 * A lens step each way makes no difference: nothing is in focus
++	 * anywhere near. Away from infinity that mostly means a far scene seen
++	 * with the lens left close; infinity is the best guess for any scene.
++	 */
++	if (!wentHome_ && std::abs(origin_ - infinity_) > step_ / 2) {
++		wentHome_ = true;
++		LOG(IPASoftAf, Debug)
++			<< "No focus around " << origin_ << ", back to infinity";
++		moveTo(context, frame, infinity_);
++		state_ = State::Homing;
++		return;
++	}
++
++	/*
++	 * At infinity it is either a scene with nothing to focus on, or
++	 * something too close to show at this end. One sweep towards the near
++	 * end tells; on a scene with nothing in it, it does not show.
++	 */
++	if (!swept_) {
++		swept_ = true;
++		int32_t top = position_;
++		for (const auto &s : samples_)
++			top = std::max(top, s.first);
++		if (top < near_) {
++			LOG(IPASoftAf, Debug)
++				<< "No focus around " << origin_ << ", looking closer";
++			fullScan_ = false;
++			state_ = State::Scanning;
++			moveTo(context, frame, std::min(top + step_, near_));
++			return;
++		}
++	}
++
++	LOG(IPASoftAf, Info) << "Nothing to focus on: lens at infinity";
++	settle(context, frame, infinity_, State::Failed);
++	searchDone(frame, m);
++}
++
++/* The next step of a climb; false at the end of the range */
++bool Af::climbOn(IPAContext &context, uint32_t frame)
++{
++	climbStep_ = std::min(climbStep_ * 2, step_);
++	const int32_t target = std::clamp(climbAt_ + climbDir_ * climbStep_, far_, near_);
++	if (target == climbAt_)
++		return false;
++	climbAt_ = target;
++	moveTo(context, frame, target);
++	return true;
++}
++
++void Af::climbed(IPAContext &context, uint32_t frame, const Measurement &m)
++{
++	double best = 0.0;
++	for (const auto &s : samples_)
++		best = std::max(best, s.second);
++
++	samples_.emplace_back(position_, m.fom);
++	LOG(IPASoftAf, Debug)
++		<< "Frame " << frame << ", lens " << position_ << ": sharpness " << m.fom;
++
++	climbWorse_ = m.fom < best ? climbWorse_ + 1 : 0;
++	if (m.fom < best * kClimbDrop || climbWorse_ >= 2 || !climbOn(context, frame))
++		finish(context, frame, m, false);
++}
++
++/* A scan of the range, for a focus the application asked for */
++void Af::startScan(IPAContext &context, uint32_t frame)
++{
++	check_ = false;
++	refine_ = false;
++	refined_ = false;
++	longMove_ = false;
++	recheckAt_ = 0;
++	samples_.clear();
++	zones_ = metering_ == controls::AfMeteringWindows && windowZones_ ? windowZones_ : centreZones();
++	fullScan_ = !continuous_ && zones_ == windowZones_;
++	state_ = State::Scanning;
++	moveTo(context, frame, far_);
+ }
+ 
+ bool Af::scanPassedPeak() const
+ {
+-	const size_t n = scan_.size();
++	const size_t n = samples_.size();
+ 	if (n < 2)
+ 		return false;
+ 
+-	auto best = std::max_element(scan_.begin(), scan_.end(),
++	auto best = std::max_element(samples_.begin(), samples_.end(),
+ 				     [](const auto &a, const auto &b) { return a.second < b.second; });
+-	if (best == scan_.end() - 1)
++	if (best == samples_.end() - 1)
+ 		return false;
+ 
+-	const double fom = scan_[n - 1].second;
+-	const double prev = scan_[n - 2].second;
++	const double fom = samples_[n - 1].second;
++	const double prev = samples_[n - 2].second;
+ 
+ 	return fom < best->second * kPassedPeak ||
+ 	       (prev < best->second * kPassedPeakTwice[0] &&
+ 		fom < best->second * kPassedPeakTwice[1]);
+ }
+ 
+-void Af::finishScan(IPAContext &context, uint32_t frame)
++void Af::scanned(IPAContext &context, uint32_t frame, const Measurement &m)
++{
++	samples_.emplace_back(position_, m.fom);
++	LOG(IPASoftAf, Debug)
++		<< "Frame " << frame << ", lens " << position_ << ": sharpness " << m.fom;
++
++	if (position_ >= near_ || (!fullScan_ && scanPassedPeak()))
++		finish(context, frame, m, true);
++	else if (near_ - position_ < step_ * 3 / 2)
++		moveTo(context, frame, near_);   /* no half step at the end */
++	else
++		moveTo(context, frame, position_ + step_);
++}
++
++/*
++ * The end of a probe, a climb or a scan: the lens goes to the top of the
++ * parabola through the sharpest position measured and its neighbours.
++ */
++void Af::finish(IPAContext &context, uint32_t frame, const Measurement &m, bool needContrast)
+ {
++	auto sorted = samples_;
++	std::stable_sort(sorted.begin(), sorted.end(),
++			 [](const auto &a, const auto &b) { return a.first < b.first; });
++
+ 	auto byFom = [](const auto &a, const auto &b) { return a.second < b.second; };
+-	auto best = std::max_element(scan_.begin(), scan_.end(), byFom);
+-	auto worst = std::min_element(scan_.begin(), scan_.end(), byFom);
++	auto best = std::max_element(sorted.begin(), sorted.end(), byFom);
++	auto worst = std::min_element(sorted.begin(), sorted.end(), byFom);
+ 
+-	if (scan_.size() < 2 || best->second <= 0.0 ||
+-	    best->second < worst->second * kMinContrast) {
++	if (sorted.empty() || best->second <= 0.0 ||
++	    (needContrast && (sorted.size() < 2 || best->second < worst->second * kMinContrast))) {
+ 		LOG(IPASoftAf, Info)
+-			<< "Nothing to focus on (" << scan_.size() << " positions, sharpness "
+-			<< (scan_.empty() ? 0.0 : worst->second) << "-"
+-			<< (scan_.empty() ? 0.0 : best->second) << "): lens at infinity";
++			<< "Nothing to focus on (" << sorted.size() << " positions, sharpness "
++			<< (sorted.empty() ? 0.0 : worst->second) << "-"
++			<< (sorted.empty() ? 0.0 : best->second) << "): lens at infinity";
+ 		settle(context, frame, infinity_, State::Failed);
++		searchDone(frame, m);
+ 		return;
+ 	}
+ 
+-	const size_t i = best - scan_.begin();
+-	bestScanned_ = best->first;
++	bestSampled_ = best->first;
+ 	verifyAgainst_ = best->second;
+ 
+-	/* Top of the parabola through the best position and its neighbours */
++	/* The nearest different positions on either side of the best */
++	auto left = best;
++	while (left != sorted.begin() && left->first == best->first)
++		--left;
++	auto right = best;
++	while (right != sorted.end() && right->first == best->first)
++		++right;
++
+ 	int32_t target = best->first;
+-	if (i > 0 && i + 1 < scan_.size()) {
+-		const double f0 = scan_[i - 1].second;
+-		const double f1 = scan_[i].second;
+-		const double f2 = scan_[i + 1].second;
+-		const double curve = f0 - 2.0 * f1 + f2;
+-		if (curve < 0.0) {
+-			const double h = (scan_[i + 1].first - scan_[i - 1].first) / 2.0;
+-			const double offset = std::clamp(0.5 * (f0 - f2) / curve, -0.5, 0.5);
+-			target = best->first + std::lround(offset * h);
+-		}
++	if (left->first != best->first && right != sorted.end()) {
++		const double x0 = left->first, x1 = best->first, x2 = right->first;
++		const double f0 = left->second, f1 = best->second, f2 = right->second;
++		const double d = (x0 - x1) * (x0 - x2) * (x1 - x2);
++		const double a = (x2 * (f1 - f0) + x1 * (f0 - f2) + x0 * (f2 - f1)) / d;
++		const double b = (x2 * x2 * (f0 - f1) + x1 * x1 * (f2 - f0) + x0 * x0 * (f1 - f2)) / d;
++		if (a < 0.0)
++			target = std::lround(std::clamp(-b / (2.0 * a), (x0 + x1) / 2, (x1 + x2) / 2));
+ 	}
+ 
+ 	LOG(IPASoftAf, Info)
+-		<< "Scanned " << scan_.size() << " positions, best " << best->first
++		<< "Measured " << sorted.size() << " positions, best " << best->first
+ 		<< " (sharpness " << best->second << "), peak at " << target;
+ 
+-	if (target == best->first) {
+-		settle(context, frame, target, State::Focused);
+-		return;
+-	}
+-
+-	moveTo(context, frame, target);
+-	state_ = State::Verifying;
+-}
+-
+-void Af::watch(IPAContext &context, uint32_t frame, double fom)
+-{
+-	if (refFom_ <= 0.0) {
+-		refFom_ = fom;
+-		prevFom_ = fom;
+-		changed_ = 0;
++	/*
++	 * A scan steps coarsely (on the main camera the peak can sit a third
++	 * of a step off the parabola through three of its positions): a probe
++	 * around the peak puts that right.
++	 */
++	if (needContrast && !refined_) {
++		if (target == position_) {
++			startProbe(context, frame, m, Probe::Refine);
++		} else {
++			moveTo(context, frame, target);
++			state_ = State::Refining;
++		}
+ 		return;
+ 	}
+ 
+-	const double ratio = fom / refFom_;
+-	const bool steady = prevFom_ > 0.0 && std::abs(fom / prevFom_ - 1.0) < kSteady;
+-	prevFom_ = fom;
+-
+-	if (ratio >= kChangedBelow && ratio <= kChangedAbove) {
+-		changed_ = 0;
++	if (target == position_) {
++		settle(context, frame, target, State::Focused);
++		refFom_ = m.fom;
++		refPattern_ = m.pattern;
++		searchDone(frame, m);
+ 		return;
+ 	}
+ 
+-	if (++changed_ < kChangedFor || !steady)
+-		return;
+-
+-	LOG(IPASoftAf, Debug)
+-		<< "Scene changed (sharpness " << fom << " against " << refFom_
+-		<< "), focusing again";
+-	startScan(context, frame);
++	moveTo(context, frame, target);
++	state_ = State::Verifying;
+ }
+ 
+ void Af::process(IPAContext &context, const uint32_t frame,
+@@ -465,7 +866,11 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 
+ 	int32_t afState;
+ 	switch (state_) {
++	case State::Probing:
++	case State::Climbing:
++	case State::Homing:
+ 	case State::Scanning:
++	case State::Refining:
+ 	case State::Verifying:
+ 		afState = controls::AfStateScanning;
+ 		break;
+@@ -481,16 +886,17 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 	}
+ 	metadata.set(controls::AfState, afState);
+ 
+-	if (state_ == State::Idle || state_ == State::Manual)
+-		return;
+-
+-	/* The scan put off in configure(); a trigger or mode change starts its own */
+-	if (scanAtStart_) {
+-		if (frame >= kStartupFrames)
++	if (scanDue_) {
++		scanDue_ = false;
++		if (state_ != State::Manual && !continuous_) {
+ 			startScan(context, frame);
+-		return;
++			return;
++		}
+ 	}
+ 
++	if (state_ == State::Idle || state_ == State::Manual)
++		return;
++
+ 	/*
+ 	 * Only fresh statistics, of a frame exposed after the lens got where
+ 	 * it was sent: the others repeat the last statistics, or show the lens
+@@ -499,47 +905,59 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 	if (!stats->valid || frame < movedAt_ + settleFor_)
+ 		return;
+ 
+-	uint64_t sharpness = 0;
+-	uint64_t luma = 0;
+-	for (unsigned int z = 0; z < kZones * kZones; z++) {
+-		if (!(zones_ & (uint64_t(1) << z)))
+-			continue;
+-		sharpness += stats->afSharpness[z];
+-		luma += stats->afLuma[z];
+-	}
+-	const double fom = luma ? static_cast<double>(sharpness) / luma : 0.0;
++	const Measurement m = measure(stats);
+ 
+ 	switch (state_) {
+-	case State::Scanning:
+-		scan_.emplace_back(position_, fom);
+-		LOG(IPASoftAf, Debug)
+-			<< "Frame " << frame << ", lens " << position_ << ": sharpness " << fom;
++	case State::Probing:
++		probed(context, frame, m);
++		break;
+ 
+-		if (position_ >= near_ || (!fullScan_ && scanPassedPeak()))
+-			finishScan(context, frame);
+-		else if (near_ - position_ < step_ * 3 / 2)
+-			moveTo(context, frame, near_);   /* no half step at the end */
+-		else
+-			moveTo(context, frame, position_ + step_);
++	case State::Climbing:
++		climbed(context, frame, m);
++		break;
++
++	case State::Homing:
++		startProbe(context, frame, m, Probe::Carry);
++		break;
++
++	case State::Refining:
++		startProbe(context, frame, m, Probe::Refine);
++		break;
++
++	case State::Scanning:
++		scanned(context, frame, m);
+ 		break;
+ 
+ 	case State::Verifying:
+ 		LOG(IPASoftAf, Debug)
+-			<< "Peak " << position_ << ": sharpness " << fom
+-			<< " against " << verifyAgainst_ << " at " << bestScanned_;
+-		if (fom >= verifyAgainst_ * kVerify) {
++			<< "Peak " << position_ << ": sharpness " << m.fom
++			<< " against " << verifyAgainst_ << " at " << bestSampled_;
++		if (m.fom >= verifyAgainst_ * kVerify) {
+ 			settle(context, frame, position_, State::Focused);
+-			refFom_ = fom;
+-			prevFom_ = fom;
++			refFom_ = m.fom;
++			refPattern_ = m.pattern;
++		} else if (!refined_) {
++			/* Not where the measurements said: look around */
++			startProbe(context, frame, m, Probe::Refine);
++			break;
+ 		} else {
+-			settle(context, frame, bestScanned_, State::Focused);
++			settle(context, frame, bestSampled_, State::Focused);
+ 		}
++		searchDone(frame, m);
+ 		break;
+ 
+ 	case State::Focused:
++		if (recheckAt_ && frame >= recheckAt_) {
++			LOG(IPASoftAf, Debug) << "The lens has had time to creep";
++			recheckAt_ = 0;
++			startPattern_ = m.pattern;
++			startProbe(context, frame, m, Probe::Refine);
++			break;
++		}
++		[[fallthrough]];
+ 	case State::Failed:
+ 		if (continuous_)
+-			watch(context, frame, fom);
++			watch(context, frame, m);
+ 		break;
+ 
+ 	default:
+@@ -547,14 +965,15 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 	}
+ 
+ 	/*
+-	 * For the next session, see configure(). The reference sharpness only
+-	 * means something for the zones continuous mode looks at.
++	 * For the next session, see configure(). The reference only means
++	 * something for the zones continuous mode looks at.
+ 	 */
+ 	if (state_ == State::Focused || state_ == State::Failed) {
+ 		remembered_ = true;
+ 		lastState_ = state_;
+ 		lastPosition_ = position_;
+-		lastFom_ = continuous_ && zones_ == centreZones() ? refFom_ : 0.0;
++		lastFom_ = continuous_ && !check_ && zones_ == centreZones() ? refFom_ : 0.0;
++		lastPattern_ = refPattern_;
+ 	}
+ }
+ 
+diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
+index 57b31df..c03e079 100644
+--- a/src/ipa/softisp/algorithms/af.h
++++ b/src/ipa/softisp/algorithms/af.h
+@@ -5,9 +5,12 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <utility>
+ #include <vector>
+ 
++#include "libcamera/internal/software_isp/swisp_stats.h"
++
+ #include "algorithm.h"
+ 
+ namespace libcamera {
+@@ -34,9 +37,17 @@ private:
+ 	enum class State {
+ 		/* AfModeAuto, waiting for AfTriggerStart */
+ 		Idle,
+-		/* Stepping the lens from the far end towards the near one */
++		/* A small step to either side of where the lens is */
++		Probing,
++		/* Stepping the way a probe found sharper */
++		Climbing,
++		/* Back at infinity after a probe elsewhere found nothing */
++		Homing,
++		/* Stepping the lens towards the near end */
+ 		Scanning,
+-		/* At the peak computed from the scan, checking it */
++		/* At the peak a scan computed, about to probe around it */
++		Refining,
++		/* At the peak computed from the measurements, checking it */
+ 		Verifying,
+ 		Focused,
+ 		/* No peak found: the lens waits at infinity */
+@@ -45,25 +56,63 @@ private:
+ 		Manual,
+ 	};
+ 
+-	void startScan(IPAContext &context, uint32_t frame);
+-	void finishScan(IPAContext &context, uint32_t frame);
+-	void settle(IPAContext &context, uint32_t frame, int32_t position, State state);
++	/* How the light is spread over the zones of the frame: fractions of the total */
++	using Pattern = std::array<float, SwIspStats::kAfZones * SwIspStats::kAfZones>;
++
++	/* What one set of statistics says */
++	struct Measurement {
++		/* Sharpness of the zones looked at */
++		double fom = 0.0;
++		Pattern pattern{};
++	};
++
++	Measurement measure(const SwIspStats *stats) const;
++	static double patternDistance(const Pattern &a, const Pattern &b);
++
+ 	void moveTo(IPAContext &context, uint32_t frame, int32_t position);
+-	void watch(IPAContext &context, uint32_t frame, double fom);
++	void settle(IPAContext &context, uint32_t frame, int32_t position, State state);
++	void searchDone(uint32_t frame, const Measurement &m);
++
++	void watch(IPAContext &context, uint32_t frame, const Measurement &m);
++	void lookAgain(uint32_t frame);
++
++	enum class Probe {
++		/* A new look at the scene */
++		Fresh,
++		/* The same look, carried on at another position */
++		Carry,
++		/* Around the position a search arrived at */
++		Refine,
++	};
++
++	void startProbe(IPAContext &context, uint32_t frame, const Measurement &m, Probe kind);
++	void climbFrom(IPAContext &context, uint32_t frame, const Measurement &m, int32_t from, int direction);
++	bool probeMove(IPAContext &context, uint32_t frame, int direction);
++	void probed(IPAContext &context, uint32_t frame, const Measurement &m);
++	void climbed(IPAContext &context, uint32_t frame, const Measurement &m);
++	bool climbOn(IPAContext &context, uint32_t frame);
++
++	void startScan(IPAContext &context, uint32_t frame);
++	void scanned(IPAContext &context, uint32_t frame, const Measurement &m);
+ 	bool scanPassedPeak() const;
++	void finish(IPAContext &context, uint32_t frame, const Measurement &m, bool needContrast);
+ 
+ 	/* Tuning: lens codes, see init() */
+ 	int32_t infinity_ = 0;
+ 	int32_t far_ = 0;
+ 	int32_t near_ = 0;
+ 	int32_t step_ = 0;
++	int32_t probeStep_ = 0;
+ 	unsigned int settleFrames_ = 3;
++	unsigned int creepFrames_ = 0;
+ 
+ 	/* Hardware range of the actuator */
+ 	int32_t min_ = 0;
+ 	int32_t max_ = 0;
+ 
+ 	bool continuous_ = true;
++	/* A scan the application asked for, to start with the next frame */
++	bool scanDue_ = false;
+ 	/* AfMetering, and the zones of the last AfWindows */
+ 	int32_t metering_ = 0;
+ 	uint64_t windowZones_ = 0;
+@@ -75,16 +124,49 @@ private:
+ 	uint32_t movedAt_ = 0;
+ 	unsigned int settleFor_ = 3;
+ 
+-	/* Scan: (lens code, figure of merit) for every position measured */
+-	std::vector<std::pair<int32_t, double>> scan_;
++	/* A search: (lens code, sharpness) for every position measured, in order */
++	std::vector<std::pair<int32_t, double>> samples_;
++	/* The scene when the search started, to tell whether it moved meanwhile */
++	Pattern startPattern_{};
+ 	double verifyAgainst_ = 0.0;
+-	int32_t bestScanned_ = 0;
++	int32_t bestSampled_ = 0;
++
++	/* Probe: where it started, how sharp that was, how far it reaches now */
++	int32_t origin_ = 0;
++	double originFom_ = 0.0;
++	int32_t probe_ = 0;
++	int probeDir_ = 1;
++	bool probeSecond_ = false;
++	/* Sharpness at the two sides of the origin, at this reach; < 0: not measured */
++	double sideFom_[2] = { -1.0, -1.0 };
++	/* This look at the scene has already gone back to infinity / scanned */
++	bool wentHome_ = false;
++	bool swept_ = false;
++	/* This probe refines a position; this search has been refined already */
++	bool refine_ = false;
++	bool refined_ = false;
++
++	/* Climb */
++	int climbDir_ = 1;
++	int32_t climbAt_ = 0;
++	int32_t climbStep_ = 0;
++	unsigned int climbWorse_ = 0;
+ 
+ 	/* Watching the focused picture in continuous mode */
+ 	double refFom_ = 0.0;
+-	double prevFom_ = 0.0;
+-	unsigned int changed_ = 0;
+-	unsigned int cooldown_ = 0;
++	Pattern refPattern_{};
++	Measurement prev_;
++	bool havePrev_ = false;
++	unsigned int steady_ = 0;
++	/* The focus has to be looked at once the picture is steady */
++	bool check_ = false;
++	/* No search starts before this frame */
++	uint32_t holdUntil_ = 0;
++	/* This search has jumped further than a step; when to probe again for it */
++	bool longMove_ = false;
++	uint32_t recheckAt_ = 0;
++	/* Searches in a row during which the scene moved */
++	unsigned int moved_ = 0;
+ 
+ 	/*
+ 	 * naomi: where the previous session of this camera left the lens, and
+@@ -92,11 +174,10 @@ private:
+ 	 * window). The next session starts from it. See configure().
+ 	 */
+ 	bool remembered_ = false;
+-	/* A scan is due once the exposure has settled (kStartupFrames) */
+-	bool scanAtStart_ = false;
+ 	State lastState_ = State::Idle;
+ 	int32_t lastPosition_ = 0;
+ 	double lastFom_ = 0.0;
++	Pattern lastPattern_{};
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 169881b..9865134 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -200,6 +200,8 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	const unsigned int afLineLen = (lineLen);       \
+ 	uint64_t *afSharp = &stats.afSharpness[stats.afZoneRow * SwIspStats::kAfZones]; \
+ 	uint64_t *afLuma = &stats.afLuma[stats.afZoneRow * SwIspStats::kAfZones];       \
++	uint64_t *afSq = &stats.afSquares[stats.afZoneRow * SwIspStats::kAfZones];      \
++	uint32_t *afN = &stats.afSamples[stats.afZoneRow * SwIspStats::kAfZones];       \
+ 	unsigned int afZone = 0;          \
+ 	unsigned int afZoneEnd = afLineLen / SwIspStats::kAfZones; \
+ 	uint64_t nSamples = 0;
+@@ -226,9 +228,13 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 		afZone++;                       \
+ 		afZoneEnd = afLineLen * (afZone + 1) / SwIspStats::kAfZones; \
+ 	}                                       \
+-	if (havePrevY)                          \
+-		afSharp[afZone] += yVal > prevY ? yVal - prevY : prevY - yVal; \
++	if (havePrevY) {                        \
++		const uint64_t afDiff = yVal > prevY ? yVal - prevY : prevY - yVal; \
++		afSharp[afZone] += afDiff;      \
++		afSq[afZone] += afDiff * afDiff; \
++	}                                       \
+ 	afLuma[afZone] += yVal;                 \
++	afN[afZone]++;                          \
+ 	prevY = yVal;                           \
+ 	havePrevY = true;
+ 
+@@ -469,6 +475,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 		s.sharpness = 0;
+ 		s.afSharpness.fill(0);
+ 		s.afLuma.fill(0);
++		s.afSquares.fill(0);
++		s.afSamples.fill(0);
+ 	}
+ }
+ 
+@@ -495,6 +503,8 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		sharedStats_->sharpness = 0;
+ 		sharedStats_->afSharpness.fill(0);
+ 		sharedStats_->afLuma.fill(0);
++		sharedStats_->afSquares.fill(0);
++		sharedStats_->afSamples.fill(0);
+ 		sharedStats_->yHistogram.fill(0);
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+@@ -503,6 +513,8 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 			for (unsigned int j = 0; j < SwIspStats::kAfZones * SwIspStats::kAfZones; j++) {
+ 				sharedStats_->afSharpness[j] += s.afSharpness[j];
+ 				sharedStats_->afLuma[j] += s.afLuma[j];
++				sharedStats_->afSquares[j] += s.afSquares[j];
++				sharedStats_->afSamples[j] += s.afSamples[j];
+ 			}
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+ 				sharedStats_->yHistogram[j] += s.yHistogram[j];

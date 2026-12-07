@@ -25,6 +25,25 @@ Window {
     readonly property string searchUrl: "https://duckduckgo.com/?q="
     property bool editing: false       // правится адрес
     property bool full: false          // видео на весь экран — полосы нет
+    // Видео на весь экран и поворот (docs/WEB.md): окно — на весь экран (оболочка убирает строку состояния), датчик
+    // положения включён, пока видео на весь экран и браузер перед глазами. Боком — страница повёрнута внутри окна
+    // (turn, градусы по часовой) и получает размер «лёжа»: сайт видит широкий экран. Вверх ногами, лёжа на столе,
+    // «не знаю» — как было; вышли из видео — снова стоя
+    readonly property bool turnWanted: full && active
+    property int turn: 0
+    onFullChanged: { webHost.setFullscreen(full); if (!full) turn = 0 }
+    onTurnWantedChanged: { webHost.watchOrientation(turnWanted); pose() }
+    function pose() {
+        const o = webHost.orientation
+        if (!turnWanted) return
+        if (o === "top-up") turn = 0
+        else if (o === "left-up") turn = -90    // вверху левый край — верх картинки к нему
+        else if (o === "right-up") turn = 90
+    }
+    Connections {
+        target: webHost
+        function onOrientationChanged() { win.pose() }
+    }
     property var download: null        // последняя загрузка — для сообщения над полосой (dlNote)
 
     Settings {
@@ -60,15 +79,20 @@ Window {
 
     WebEngineView {
         id: view
-        anchors.left: parent.left
-        anchors.right: parent.right
+        // боком (win.turn) — повёрнута вокруг середины окна, ширина и высота окна меняются местами
+        readonly property bool turned: win.turn !== 0
+        x: turned ? (parent.width - parent.height) / 2 : 0
+        width: turned ? parent.height : parent.width
+        rotation: win.turn
         // Проба «контейнер» (docs/SMOOTH.md, раздел 11; NAOMI_WEB_TALL=N): страница нарисована высотой в N экранов,
         // и двигает её не движок, а наш слой (tallFlick ниже) — по целым пикселям экрана
-        y: webTall > 0 ? -Math.round(tallFlick.contentY * Screen.devicePixelRatio) / Screen.devicePixelRatio : 0
+        y: turned ? (parent.height - parent.width) / 2
+           : webTall > 0 ? -Math.round(tallFlick.contentY * Screen.devicePixelRatio) / Screen.devicePixelRatio : 0
         // снизу: правка адреса — клавиатура и полоса над ней; поле сайта — только клавиатура; иначе — полоса и зона жеста
-        height: (parent.height - (win.full ? 0 : win.editing ? win.kbHeight + win.barHeight
-                                  : win.kbHeight >= 1 ? win.kbHeight : win.barHeight + win.gestureZone))
-                * (webTall > 0 ? webTall : 1)
+        height: turned ? parent.width
+                : (parent.height - (win.full ? 0 : win.editing ? win.kbHeight + win.barHeight
+                                    : win.kbHeight >= 1 ? win.kbHeight : win.barHeight + win.gestureZone))
+                  * (webTall > 0 ? webTall : 1)
         backgroundColor: "#ffffff"
         enabled: !picker.visible && !sheet.visible   // под экраном выбора файла и листом вопроса страница касаний не получает
         settings.localContentCanAccessFileUrls: false   // скачанный файл, открытый из «Загрузок», другие файлы не читает

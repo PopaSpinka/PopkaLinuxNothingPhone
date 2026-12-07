@@ -37,9 +37,10 @@ all on Linux, all connected, all driven by my own agent.**
 | Settings with live data: network, display, sound, themes, battery, system | Fingerprint unlock |
 | Wi-Fi and Bluetooth (status, lists) | Phone as a flash drive or file transfer over USB; USB flash drives and keyboards (OTG, not tested) |
 | Wallpaper you move and zoom with your fingers | GPS, NFC (not tested) |
-| Gallery: photo grid you pinch from 3 to 6 per row, full-screen viewer | Video playback |
+| Gallery: photo grid you pinch from 3 to 6 per row, full-screen viewer; videos play with pause and a seek bar | Sound in video; hardware video decoding in the gallery |
 | Browser on Chromium (Qt WebEngine): mobile sites, 120 Hz scrolling, downloads, PDF, optional ad blocking, YouTube | Netflix and other DRM video; tabs are basic |
-| Camera: photos with all three cameras (main, ultrawide, front), autofocus on the rear ones | Video, tap to focus, color calibration; focus and exposure of the main camera are unstable |
+| Camera: photos with all three cameras (main, ultrawide, front), autofocus on the rear ones tuned to measurements of the lens travel, tap to focus; the screen stays on while the camera is open | Color calibration; tap to focus on the main camera takes about 5 s |
+| **Video recording with the hardware encoder** (H.264, about 15 Mbit/s, all three cameras) — the encoder was brought up on a mainline kernel with my own patches; measured ceiling 1440p at 60 fps and 4K at 30. Needs the `r110` kernel. [How it was done](docs/CAMERA.md) | Sound in recordings; 60 fps recording (the sensors give 23–30 fps for now) |
 | Manual [Glyph control](docs/GLYPH.md) in Settings, including the red recording light with the `r107` kernel and updated `naomid` | |
 | [Audio playback through the built-in speakers](docs/HARDWARE.md#звук-из-приложений) with the `r108` kernel or later and updated services from `tools/phone install` | |
 | [Vibration through `feedbackd`](docs/HARDWARE.md#вибромотор) with the `r109` kernel and the device rule from `tools/phone install`. Confirmed on the phone after reboot. | |

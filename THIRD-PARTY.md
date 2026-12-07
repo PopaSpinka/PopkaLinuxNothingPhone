@@ -14,7 +14,7 @@ They keep their own licenses.
 | Kernel patch `0015` (TFA9873 stereo device tree), by Eduardo García-Mádico Portabella, from [spacewar-pmos](https://github.com/woodyst/spacewar-pmos/blob/9e4d01d36ca7c869d1371228c0e493ec6e195e68/kernel/0007-arm64-dts-qcom-sm7325-nothing-spacewar-tfa9873-stereo.patch) | `device/kernel/` | GPL-2.0, like the kernel it modifies |
 | Kernel patches `0016`–`0018` (Qualcomm SPMI haptics driver by Fenglin Wu, PM8350B device tree and force-feedback support by Eduardo García-Mádico Portabella), from [spacewar-pmos](https://github.com/woodyst/spacewar-pmos/tree/9e4d01d36ca7c869d1371228c0e493ec6e195e68/kernel) | `device/kernel/` | GPL-2.0-only for the driver. The board device tree is BSD-3-Clause. |
 | Main camera calibration file, based on the one from <https://github.com/woodyst/spacewar-pmos> | `device/camera/softisp/imx766.yaml` | CC0-1.0 |
-| libcamera patches (software autofocus, lens control, sensor helpers), from <https://github.com/woodyst/spacewar-pmos> | `device/libcamera/` | LGPL-2.1-or-later |
+| libcamera patches 0101–0105 (software autofocus, lens control, sensor helpers), from <https://github.com/woodyst/spacewar-pmos> | `device/libcamera/010[1-5]*` | LGPL-2.1-or-later |
 | Rear camera calibration file, from the postmarketOS libcamera package | `device/camera/softisp/s5kjn1.yaml` | CC0-1.0 |
 | Front camera calibration file, based on the one from <https://github.com/woodyst/spacewar-pmos> | `device/camera/softisp/imx471.yaml` | CC0-1.0 |
 | Google Sans, Google Sans Flex fonts | `assets/fonts/` | SIL Open Font License 1.1 (`assets/fonts/OFL-GoogleSansFlex.txt`; the same license text applies to Google Sans, see the license field inside the font file) |

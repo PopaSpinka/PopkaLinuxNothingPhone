@@ -10,6 +10,7 @@
 #include "dev_trace.h"
 #include "display_stats.h"
 #include "gallery_store.h"
+#include "video_player.h"
 #include "keyboard_context.h"
 #include "mainline_stubs.h"
 #include "phone_client.h"
@@ -96,6 +97,8 @@ int main(int argc, char **argv)
         || !QDBusConnection::sessionBus().registerService(QStringLiteral("org.naomi.Shell")))
         qWarning("naomi: org.naomi.Shell на сессионной шине не занять — видео в браузере не удержит экран");
     AppLauncher apps(waylandSocket, density);
+    if (!QDBusConnection::sessionBus().registerObject(QStringLiteral("/apps"), &apps, QDBusConnection::ExportScriptableSlots))
+        qWarning("naomi: /apps на сессионной шине не занять — видео браузера не встанет на весь экран");
     apps.setRefreshSource([&stats] { return stats.measuredHz(); });
     AndroidStub android;
     ProjectFile project;
@@ -104,6 +107,7 @@ int main(int argc, char **argv)
     CameraDevice camera;
     WebSettings web;
     qmlRegisterType<CameraView>("Naomi.Shell", 1, 0, "CameraView");
+    qmlRegisterType<VideoView>("Naomi.Shell", 1, 0, "VideoView");
     StreamStub stream;
     qmlRegisterType<ShellCompositor>("Naomi.Shell", 1, 0, "ShellCompositor");
     std::unique_ptr<DevTrace> trace(qEnvironmentVariableIsSet("NAOMI_TRACE") ? new DevTrace : nullptr);

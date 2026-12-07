@@ -84,6 +84,7 @@ private:
     void checkTransport(const QString &path, const QVariantMap &props);
     void fixDirection(const QString &devicePath);
     void connectSink(const QString &devicePath, int tries);
+    void ensureMusic(const QString &devicePath);
     void remember(const QString &address);
     void scheduleAuto();
     void autoConnect();
@@ -100,6 +101,7 @@ private:
     QSet<QString> m_repairing;          // спариваются заново (у устройства нет ключа) — второй раз не пробовать
     QHash<QString, int> m_retried;      // сколько раз подключение повторяли после «занято»
     QHash<QString, std::shared_ptr<AuthWatch>> m_authWatch;   // адрес → слежка за «ключ не подошёл»
+    QSet<QString> m_transports;         // транспорты звука BlueZ (MediaTransport1): у устройства есть — звук на связи
     QSet<QString> m_fixing;             // пути устройств, у которых переподключается направление звука
     QString m_audio;                    // адрес последних подключённых наушников (колонки) — подключать самим
     int m_autoStep = 0;                 // попытка подключить их после запуска или включения

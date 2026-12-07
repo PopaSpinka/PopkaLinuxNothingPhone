@@ -160,10 +160,24 @@ Item {
     // программы во весь экран, и под вырезом камеры: окно — от верхнего края, что попадёт под вырез, программа
     // решает сама. Остальные — под полосой
     readonly property var underCutout: []
+    // Программа сама попросила весь экран (naomiApps.Fullscreen по шине: браузер — видео на весь экран, docs/WEB.md,
+    // «Видео на весь экран и поворот»): pid → true. Её окно — от верхнего края, строки состояния нет
+    property var fullPids: ({})
+    readonly property bool appFull: appWindow !== null && fullPids[appWindow.pid] === true
+    onAppFullChanged: fitWindow()
+    Connections {
+        target: naomiApps
+        function onFullscreenRequested(pid, on) {
+            const f = Object.assign({}, root.fullPids)
+            if (on) f[pid] = true
+            else delete f[pid]
+            root.fullPids = f
+        }
+    }
     // верх окна программы: под полосой выреза камеры, край на целом пикселе панели (50 точек — это 137,5
-    // пикселя, встаёт на 138); у программ под вырезом — 0
+    // пикселя, встаёт на 138); у программ под вырезом и во весь экран — 0
     function appTop(name) {
-        return underCutout.includes(name) || name.startsWith("screen:") ? 0
+        return underCutout.includes(name) || name.startsWith("screen:") || (name === app && appFull) ? 0
              : Math.round(Theme.statusBarHeight * naomiDensity) / naomiDensity
     }
 
@@ -227,6 +241,11 @@ Item {
     Connections {
         target: naomiApps
         function onExited(pid, name, code) {
+            if (root.fullPids[pid]) {
+                const f = Object.assign({}, root.fullPids)
+                delete f[pid]
+                root.fullPids = f
+            }
             const r = Object.assign({}, root.running)
             delete r[name]
             root.running = r
@@ -461,6 +480,8 @@ Item {
             sourceComponent: GalleryPage { open: root.app === "gallery" }
             onLoaded: root.openWhenReady("gallery")
         }
+        // «Камера» на экране — экран сам по таймеру не гаснет (просьба владельца 6 декабря 2026; кнопка гасит)
+        Binding { target: naomiPower; property: "keepAwake"; value: root.app === "camera" }
         // «Камера» (CameraPage, docs/CAMERA.md) — так же; датчик включён, только пока она на экране и экран горит
         Loader {
             id: cameraLoader
@@ -636,7 +657,7 @@ Item {
     StatusBar {
         width: parent.width
         now: root.now
-        visible: !root.app.startsWith("screen:") && !root.underCutout.includes(root.app)
+        visible: !root.app.startsWith("screen:") && !root.underCutout.includes(root.app) && !root.appFull
     }
 
     DevHud {
@@ -649,12 +670,22 @@ Item {
     // Шторки быстрых настроек нет: убрана по решению владельца 2 декабря 2026 (прежний код — docs/archive/shade/).
     // Всё, что в ней было, есть в «Настройках».
 
-    // кнопки громкости (ловит naomiPower до программ) → служба звука; громкость поверх всего
+    // кнопки громкости (ловит naomiPower до программ) → служба звука; громкость поверх всего. Экран погашен — без
+    // плашки, громкость меняется, только если звук идёт (решает служба). На открытой «Камере» любая из двух кнопок —
+    // затвор (docs/CAMERA.md): снимок по первому нажатию, удержание не снимает пачкой
     Connections {
         target: naomiPower
-        function onVolumeKey(direction) {
+        function onVolumeKey(direction, repeat) {
+            if (root.app === "camera" && cameraLoader.item && cameraLoader.item.open) {
+                if (!repeat)
+                    cameraLoader.item.shoot()
+                return
+            }
             naomiPhone.audio.call(direction > 0 ? "VolumeUp" : "VolumeDown")
             volumeOsd.show()
+        }
+        function onVolumeKeyDark(direction) {
+            naomiPhone.audio.call("VolumeKeyDark", [direction])
         }
     }
     VolumeOsd {

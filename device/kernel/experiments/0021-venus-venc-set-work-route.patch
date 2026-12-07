@@ -1,0 +1,35 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: venus: venc: tell the firmware the work route (number of VPP pipes)
+
+On Iris2 hardware the decoder sends HFI_PROPERTY_PARAM_WORK_ROUTE with the
+number of VPP pipes of the SoC (vdec_set_work_route()), the encoder never
+does. Qualcomm's downstream driver sends it for every session, encoder
+included (msm_vidc_decide_work_route_iris2(): 1 for Iris2_1), before the
+internal buffers are sized.
+
+On the Nothing Phone (1) (sc7280, one pipe, vendor firmware vpu20_1v) the
+encoder resets the phone below the kernel when the first raw frame is
+queued, with venus and with iris alike, while the decoder works.
+
+Send the work route for encoder sessions too.
+
+---
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -679,6 +679,16 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (IS_IRIS2(inst->core) || IS_IRIS2_1(inst->core)) {
++		struct hfi_video_work_route wr;
++
++		ptype = HFI_PROPERTY_PARAM_WORK_ROUTE;
++		wr.video_work_route = inst->core->res->num_vpp_pipes;
++		ret = hfi_session_set_property(inst, ptype, &wr);
++		if (ret)
++			return ret;
++	}
++
+ 	ptype = HFI_PROPERTY_CONFIG_FRAME_RATE;
+ 	frate.buffer_type = HFI_BUFFER_OUTPUT;
+ 	frate.framerate = inst->fps * (1 << 16);

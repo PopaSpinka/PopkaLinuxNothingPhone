@@ -1,0 +1,136 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] iommu/arm-smmu-qcom: page tables of a secure context bank are shared with the hypervisor
+
+The video block of the Nothing Phone (1) (sc7280, Iris2) has a second
+stream, "secure non-pixel" (SID 0x2184). The Android kernel puts the
+encoder's PERSIST buffer there. For the hardware to use a context bank of
+that kind the hypervisor has to know its page tables: the Android SMMU
+driver (arm_smmu_assign_table) shares every page of the tables with the
+secure VM read-only (qcom_scm_assign_mem, HLOS read/write + VMID read).
+
+Do the same for a device whose node carries "qcom,iommu-vmid": the io-pgtable
+custom allocator hands each table page to the hypervisor and takes it back
+before freeing. Devices without the property are not affected.
+
+Found by tracing the stock kernel on the phone (docs/CAMERA.md, "Video").
+
+---
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -10,6 +10,8 @@
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <dt-bindings/firmware/qcom,scm.h>
++#include "../../iommu-pages.h"
+ 
+ #include "arm-smmu.h"
+ #include "arm-smmu-qcom.h"
+@@ -429,6 +431,77 @@
+ 	{ }
+ };
+ 
++/*
++ * NAOMI: secure ("content protection") context bank, as the Android kernel
++ * does it (arm_smmu_assign_table): a device with "qcom,iommu-vmid" in its node
++ * gets page tables that the hypervisor is told about. Every page of the tables
++ * is shared with the secure VM read-only, Linux keeps read/write. Without it
++ * the hardware behind that stream ID cannot walk the tables.
++ */
++static int qcom_smmu_secure_table_assign(void *pages, size_t size, u32 vmid,
++					 bool give)
++{
++	struct qcom_scm_vmperm dst[2];
++	unsigned int cnt;
++	u64 src;
++
++	if (give) {
++		src = BIT_ULL(QCOM_SCM_VMID_HLOS);
++		dst[0].vmid = QCOM_SCM_VMID_HLOS;
++		dst[0].perm = QCOM_SCM_PERM_RW;
++		dst[1].vmid = vmid;
++		dst[1].perm = QCOM_SCM_PERM_READ;
++		cnt = 2;
++	} else {
++		src = BIT_ULL(QCOM_SCM_VMID_HLOS) | BIT_ULL(vmid);
++		dst[0].vmid = QCOM_SCM_VMID_HLOS;
++		dst[0].perm = QCOM_SCM_PERM_RWX;
++		cnt = 1;
++	}
++
++	return qcom_scm_assign_mem(virt_to_phys(pages), PAGE_ALIGN(size), &src,
++				   dst, cnt);
++}
++
++static void *qcom_smmu_secure_table_alloc(void *cookie, size_t size, gfp_t gfp)
++{
++	struct arm_smmu_domain *smmu_domain = cookie;
++	struct device *dev = smmu_domain->smmu->dev;
++	void *pages;
++	int ret;
++
++	pages = iommu_alloc_pages_node_sz(dev_to_node(dev), gfp, size);
++	if (!pages)
++		return NULL;
++
++	ret = qcom_smmu_secure_table_assign(pages, size,
++					    smmu_domain->qcom_secure_vmid, true);
++	if (ret) {
++		dev_err(dev, "NAOMI: secure page table assign failed: %d\n", ret);
++		iommu_free_pages(pages);
++		return NULL;
++	}
++
++	return pages;
++}
++
++static void qcom_smmu_secure_table_free(void *cookie, void *pages, size_t size)
++{
++	struct arm_smmu_domain *smmu_domain = cookie;
++	int ret;
++
++	ret = qcom_smmu_secure_table_assign(pages, size,
++					    smmu_domain->qcom_secure_vmid, false);
++	if (ret) {
++		/* Still shared with the secure VM: do not hand it back to Linux. */
++		dev_err(smmu_domain->smmu->dev,
++			"NAOMI: secure page table unassign failed: %d, page leaked\n", ret);
++		return;
++	}
++
++	iommu_free_pages(pages);
++}
++
+ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
+ 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
+ {
+@@ -436,9 +509,19 @@
+ 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+ 	const struct of_device_id *client_match;
+ 	int cbndx = smmu_domain->cfg.cbndx;
++	u32 vmid;
+ 
+ 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
+ 
++	if (dev && dev->of_node &&
++	    !of_property_read_u32(dev->of_node, "qcom,iommu-vmid", &vmid) && vmid) {
++		smmu_domain->qcom_secure_vmid = vmid;
++		pgtbl_cfg->alloc = qcom_smmu_secure_table_alloc;
++		pgtbl_cfg->free = qcom_smmu_secure_table_free;
++		dev_info(smmu->dev, "NAOMI: %s: secure context bank %d, vmid 0x%x\n",
++			 dev_name(dev), cbndx, vmid);
++	}
++
+ 	client_match = qsmmu->data->client_match;
+ 
+ 	if (client_match)
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.h
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.h
+@@ -385,6 +385,7 @@
+ 	struct mutex			init_mutex; /* Protects smmu pointer */
+ 	spinlock_t			cb_lock; /* Serialises ATS1* ops and TLB syncs */
+ 	struct iommu_domain		domain;
++	u32				qcom_secure_vmid; /* NAOMI: 0 = ordinary domain */
+ };
+ 
+ struct arm_smmu_master_cfg {

@@ -1,0 +1,26 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] arm64: dts: spacewar: secure non-pixel stream of the video block
+
+Child node of the video block for the secure non-pixel stream (SID 0x2184,
+VMID CP_NON_PIXEL), as secure_non_pixel_cb in the Android device tree. Used
+by iris for the encoder's PERSIST buffer.
+
+---
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -1680,4 +1680,15 @@
+ };
+ 
++/*
++ * NAOMI: secure non-pixel stream of the video block. The encoder's PERSIST
++ * buffer has to live there (Android: secure_non_pixel_cb).
++ */
++&venus {
++	video-secure-nonpixel {
++		iommus = <&apps_smmu 0x2184 0x20>;
++		qcom,iommu-vmid = <0xb>;
++	};
++};
++
+ &venus {
+ 	firmware-name = "qcom/sm7325/nothing/spacewar/vpu20_1v.mbn";
