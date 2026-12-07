@@ -1,0 +1,194 @@
+Subject: [PATCH] leds: add manual frames for Spacewar Glyph zones
+
+diff --git a/drivers/leds/leds-aw21018.c b/drivers/leds/leds-aw21018.c
+index d9b70c9..6099485 100644
+--- a/drivers/leds/leds-aw21018.c
++++ b/drivers/leds/leds-aw21018.c
+@@ -27,6 +27,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/property.h>
++#include <linux/string.h>
+ 
+ /* Single byte (page-less) register map. */
+ #define AW210XX_REG_GCR			0x20	/* global control */
+@@ -66,13 +67,18 @@
+ #define AW210XX_GLOBAL_CURRENT_EVT	160
+ 
+ /*
+- * Channels of the white glyph strip.  Channel 6 is unused and 17/18 are not
+- * part of the white strip, matching the vendor "all white LEDs" helper.
++ * Each entry gives the physical channels for one logical Glyph. Order:
++ * cameras, diagonal, ring, dot, then the eight charge segments bottom-up.
++ * See the rear-camera, round and wired-charging helpers in Nothing's
++ * leds_aw210xx.c for Phone (1).
+  */
+-static const u8 aw210xx_glyph_channels[] = {
+-	1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
++static const u8 aw21018_glyph_map[][4] = {
++	{ 7 }, { 1 }, { 2, 3, 4, 5 }, { 16 },
++	{ 13 }, { 11 }, { 9 }, { 12 }, { 10 }, { 14 }, { 15 }, { 8 },
+ };
+ 
++#define AW21018_GLYPH_COUNT ARRAY_SIZE(aw21018_glyph_map)
++
+ /* Channel scale table for EVT/DVT/PVT boards. */
+ static const u8 aw21018_all_sl_evt[AW21018_NUM_CHANNELS] = {
+ 	0x50, 0xbd, 0xbd, 0xbf, 0xbf, 0x00, 0xe9, 0x07, 0x07,
+@@ -90,6 +96,8 @@ struct aw21018 {
+ 	struct gpio_desc *enable_gpio;
+ 	struct led_classdev cdev;
+ 	struct mutex lock;
++	u8 frame[AW21018_GLYPH_COUNT];
++	bool manual;
+ };
+ 
+ static int aw210xx_write(struct aw21018 *aw, u8 reg, u8 val)
+@@ -178,39 +186,121 @@ static int aw21018_chip_init(struct aw21018 *aw)
+ 				   AW21018_NUM_CHANNELS);
+ }
+ 
+-static int aw210xx_brightness_set(struct led_classdev *cdev,
+-				  enum led_brightness brightness)
++static int aw21018_write_pwm(struct aw21018 *aw, u8 channel, u8 brightness)
+ {
+-	struct aw21018 *aw = container_of(cdev, struct aw21018, cdev);
++	u8 offset = (channel - 1) * 2;
+ 	u16 br = DIV_ROUND_CLOSEST(brightness * AW210XX_BR_MAX,
+ 				   AW210XX_MAX_BRIGHTNESS);
+ 	int ret;
+-	size_t i;
+ 
+-	mutex_lock(&aw->lock);
++	ret = aw210xx_write(aw, AW210XX_REG_BR00L + offset, br & 0xff);
++	if (ret < 0)
++		return ret;
++	return aw210xx_write(aw, AW210XX_REG_BR00L + offset + 1, br >> 8);
++}
+ 
+-	for (i = 0; i < ARRAY_SIZE(aw210xx_glyph_channels); i++) {
+-		u8 off = (aw210xx_glyph_channels[i] - 1) * 2;
++static int aw21018_apply_frame(struct aw21018 *aw, const u8 *frame)
++{
++	size_t i, j;
++	int ret;
+ 
+-		ret = aw210xx_write(aw, AW210XX_REG_BR00L + off, br & 0xff);
+-		if (ret < 0)
+-			goto out;
+-		ret = aw210xx_write(aw, AW210XX_REG_BR00L + off + 1,
+-				    (br >> 8) & 0x0f);
+-		if (ret < 0)
+-			goto out;
++	for (i = 0; i < AW21018_GLYPH_COUNT; i++) {
++		for (j = 0; j < ARRAY_SIZE(aw21018_glyph_map[i]); j++) {
++			u8 channel = aw21018_glyph_map[i][j];
++
++			if (!channel)
++				break;
++			ret = aw21018_write_pwm(aw, channel, frame[i]);
++			if (ret < 0)
++				return ret;
++		}
+ 	}
+ 
+-	/* Latch the new brightness and scale values. */
+ 	ret = aw210xx_write(aw, AW210XX_REG_UPDATE, AW210XX_UPDATE_BR_SL);
+-out:
++	if (!ret)
++		memcpy(aw->frame, frame, sizeof(aw->frame));
++	return ret;
++}
++
++static int aw210xx_brightness_set(struct led_classdev *cdev,
++				  enum led_brightness brightness)
++{
++	struct aw21018 *aw = container_of(cdev, struct aw21018, cdev);
++	u8 frame[AW21018_GLYPH_COUNT];
++	int ret = 0;
++
++	memset(frame, brightness, sizeof(frame));
++	mutex_lock(&aw->lock);
++	if (!aw->manual)
++		ret = aw21018_apply_frame(aw, frame);
++	mutex_unlock(&aw->lock);
++
+ 	if (ret < 0)
+ 		dev_err(cdev->dev, "failed to set brightness: %d\n", ret);
++	return ret;
++}
++
++static ssize_t glyph_frame_show(struct device *dev, struct device_attribute *attr,
++			       char *buf)
++{
++	struct aw21018 *aw = dev_get_drvdata(dev);
++	ssize_t len = 0;
++	size_t i;
+ 
++	mutex_lock(&aw->lock);
++	for (i = 0; i < AW21018_GLYPH_COUNT; i++)
++		len += sysfs_emit_at(buf, len, "%u%c", aw->frame[i],
++				     i + 1 == AW21018_GLYPH_COUNT ? '\n' : ' ');
+ 	mutex_unlock(&aw->lock);
++	return len;
++}
+ 
+-	return ret;
++static ssize_t glyph_frame_store(struct device *dev, struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct aw21018 *aw = dev_get_drvdata(dev);
++	u8 frame[AW21018_GLYPH_COUNT];
++	char *text, *cursor, *word;
++	size_t i;
++	int ret;
++
++	text = kstrndup(buf, count, GFP_KERNEL);
++	if (!text)
++		return -ENOMEM;
++
++	cursor = text;
++	ret = -EINVAL;
++	for (i = 0; i < AW21018_GLYPH_COUNT; i++) {
++		if (!cursor)
++			goto free_text;
++		cursor = skip_spaces(cursor);
++		word = strsep(&cursor, " \t\r\n");
++		if (kstrtou8(word, 10, &frame[i]))
++			goto free_text;
++	}
++	if (cursor && *skip_spaces(cursor))
++		goto free_text;
++
++	mutex_lock(&aw->lock);
++	ret = aw21018_apply_frame(aw, frame);
++	if (!ret)
++		aw->manual = memchr_inv(frame, 0, sizeof(frame)) != NULL;
++	mutex_unlock(&aw->lock);
++
++free_text:
++	kfree(text);
++	return ret < 0 ? ret : count;
+ }
++static DEVICE_ATTR_RW(glyph_frame);
++
++static struct attribute *aw21018_glyph_attrs[] = {
++	&dev_attr_glyph_frame.attr,
++	NULL,
++};
++
++static const struct attribute_group aw21018_glyph_group = {
++	.attrs = aw21018_glyph_attrs,
++};
+ 
+ static int aw21018_probe(struct i2c_client *client)
+ {
+@@ -275,7 +365,7 @@ static int aw21018_probe(struct i2c_client *client)
+ 	if (ret < 0)
+ 		dev_warn(dev, "failed to turn the LEDs off: %d\n", ret);
+ 
+-	return 0;
++	return devm_device_add_group(dev, &aw21018_glyph_group);
+ }
+ 
+ static const struct of_device_id aw21018_of_match[] = {

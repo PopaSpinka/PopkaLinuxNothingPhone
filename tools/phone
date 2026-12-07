@@ -49,12 +49,12 @@ install)
     "${SSH[@]}" 'mkdir -p ~/.config/systemd/user ~/naomi/device'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-shell.service device/naomi-pulseaudio.service "$PHONE:.config/systemd/user/"
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/ "$PHONE:naomi/device/"
-    "${SSH[@]}" "$RT"' systemctl --user daemon-reload; systemctl --user enable naomi-shell; systemctl --user enable --now naomi-pulseaudio'
     if [ -n "${NAOMI_SUDO:-}" ]; then
         printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh ~/naomi/device/install-system.sh ~/naomi/build'
     else
         ssh -t "$PHONE" 'sudo sh ~/naomi/device/install-system.sh ~/naomi/build'
     fi
+    "${SSH[@]}" "$RT"' systemctl --user daemon-reload && systemctl --user enable naomi-shell naomi-pulseaudio && systemctl --user restart naomi-pulseaudio'
     ;;
 run)
     "${SSH[@]}" "$RT"' systemctl --user restart naomi-shell; sleep 2; systemctl --user is-active naomi-shell'

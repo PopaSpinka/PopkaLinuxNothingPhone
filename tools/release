@@ -20,12 +20,24 @@ ALLOW = [
     'assets/fonts/*', 'assets/wallpapers/glyph-dots.png',
     'device/**', 'shell/**',
     'tools/phone', 'tools/kernel', 'tools/libcamera', 'tools/webengine', 'tools/bootimg-swap-kernel.py', 'tools/release',
-    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/DIAG.md', 'docs/GALLERY.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
+    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/DIAG.md', 'docs/GALLERY.md', 'docs/GLYPH.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
     'docs/LANG.md', 'docs/PORT.md', 'docs/SETTINGS.md', 'docs/SMOOTH.md', 'docs/STATUS.md', 'docs/SYSTEM.md',
     'docs/UPDATE.md', 'docs/RELEASE.md', 'docs/WEB.md', 'docs/screens/*',
 ]
 SKIP_NAMES = {'.DS_Store'}
 UPSTREAM = 'device/webengine/aport/'   # рецепт Alpine как есть (docs/WEB.md): почты авторов правок — не наши
+# Публичный адрес автора в импортированных патчах spacewar-pmos.
+UPSTREAM_MAIL = {
+    'woodyst@gmail.com': {
+        'device/kernel/0010-leds-aw21018-glyph.patch',
+        'device/kernel/0011-spacewar-glyph-leds.patch',
+        'device/kernel/0015-spacewar-tfa9873-stereo.patch',
+        'device/kernel/0016-qcom-spmi-haptics-driver.patch',
+        'device/kernel/0017-spacewar-pm8350b-haptics.patch',
+        'device/kernel/0018-qcom-spmi-haptics-rumble.patch',
+        'tools/release',              # запись об этом адресе в самой проверке
+    },
+}
 BINARY_OK = {'.ttf', '.png', '.jpg', '.jpeg'}
 GITIGNORE = '# образы прошивки и пакеты ядра — большие, берутся из выпуска или собираются\nimages/\nshots/\nbuild/\n.DS_Store\n'
 
@@ -133,6 +145,8 @@ def check(files):
                         continue
                     if rel.startswith(UPSTREAM) and name in ('почта', 'похоже на IMEI'):
                         continue                       # чужой открытый рецепт: подписи авторов правок, числа в коде
+                    if name == 'почта' and rel in UPSTREAM_MAIL.get(s, ()):
+                        continue
                     if name == 'почта' and (s.endswith(MAIL_OK[:2]) or any(k in s for k in MAIL_OK)):
                         continue
                     if name == 'почта' and s.rsplit('.', 1)[1] in ('qml', 'cpp', 'h', 'js', 'png', 'local'):

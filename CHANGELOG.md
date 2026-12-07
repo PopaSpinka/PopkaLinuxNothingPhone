@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.4.0 — December 6, 2026
+
+Hardware. The Glyph lights on the back, the built-in speakers, the vibration motor and networking over the USB
+cable all work now. Everything comes with one kernel package, `7.2.9-r109`.
+
+To get everything, install the attached kernel package `7.2.9-r109` (`docs/INSTALL.en.md`, step 8), reboot, then
+update the shell and its services (`tools/phone build`, `tools/phone install`): the Glyph page, the speaker output
+and the vibration rule live there. The browser engine packages (`qt6-qtwebengine` r111) and the four libcamera
+packages are attached again, unchanged since v0.3.0.
+
+Known problems: Glyphs are controlled by hand in Settings only, they do not react to calls or notifications yet;
+microphones and calls still do not work, and sound goes only to the speakers (no route for wired headphones yet); USB networking was tested with a Mac only (not with
+Linux or Windows), and USB flash drives through an OTG adapter were not tested.
+
+- **Glyphs.** Settings → Glyphs turns on and dims each of the four main white Glyphs and each of the eight
+  segments of the lower strip, plus the small red recording light under the upper diagonal strip. The kernel
+  gets the open AW21018 LED driver and a frame format with separate brightness per zone; channel numbers come
+  from Nothing's own open-source driver (`docs/GLYPH.md`). The lights go out when you leave the page or the
+  screen turns off.
+- **Sound from the speakers.** Music and other app audio plays through the built-in stereo speakers (top and
+  bottom). The kernel gives the two TFA9873 amplifiers separate channels, and the shell's sound service gets its
+  own speaker output (`naomi.speaker`, 48 kHz stereo). Settings → Sound controls volume and mute
+  (`docs/HARDWARE.md`, «Звук из приложений»).
+- **Vibration.** The vibration motor (PM8350B haptics) works through the standard `feedbackd` service, so apps
+  can ask for haptic feedback. The kernel gets the Qualcomm SPMI haptics driver and the motor's parameters
+  (`docs/HARDWARE.md`, «Вибромотор»).
+- **Networking over the USB cable.** Plug the phone into a computer and it shows up as a network card: SSH to
+  the phone over the cable, about 300 Mbit/s each way with a 2 ms ping, against 100–230 Mbit/s and a jumpy ping
+  over 5 GHz Wi-Fi. It survives reboots and replugging. The cause of the old failure: the link worked for the
+  first seconds of boot, then the charger firmware (ADSP) started and the USB controller never recovered. Our
+  kernel patch now restarts the USB block when the cable has power but the computer has not finished connecting
+  (`docs/HARDWARE.md`, «Сеть по кабелю»; `device/kernel/0019-…`). A handy way in when Wi-Fi is down.
+- Kernel package `7.2.9-r109`: patches `0010`–`0019` (Glyph, stereo amplifiers, vibration, USB) on top of the
+  battery, camera and 5 GHz Wi-Fi patches from earlier releases (`docs/KERNEL.md`).
+
 ## v0.3.0 — December 3, 2026
 
 Browser. The phone gets its own browser on Qt WebEngine (Chromium) with mobile sites, downloads, an optional ad

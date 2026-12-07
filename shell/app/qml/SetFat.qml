@@ -24,15 +24,20 @@ Item {
     }
     SetIcon { x: 18; anchors.verticalCenter: parent.verticalCenter; name: root.icon; color: Theme.text; size: 24 }
     Text {
-        x: 54
+        anchors.left: parent.left
+        anchors.leftMargin: 54
+        anchors.right: readout.left
+        anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
         text: root.label
         font.family: Theme.soft
         font.variableAxes: Theme.softAxes
         font.pixelSize: 18
         color: Theme.text
+        elide: Text.ElideRight
     }
     Text {
+        id: readout
         anchors.right: parent.right; anchors.rightMargin: 18
         anchors.verticalCenter: parent.verticalCenter
         text: root.note

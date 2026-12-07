@@ -108,6 +108,7 @@ Item {
     readonly property var cats: [
         { id: "net", icon: "wifi", title: Lang.t("Сеть", "Network") },
         { id: "display", icon: "light_mode", title: Lang.t("Экран", "Display") },
+        { id: "glyph", icon: "flare", title: Lang.t("Глифы", "Glyphs") },
         { id: "sound", icon: "volume_up", title: Lang.t("Звук", "Sound") },
         { id: "themes", icon: "contrast", title: Lang.t("Темы", "Themes") },
         { id: "desk", icon: "desktop_windows", title: Lang.t("Рабочий стол", "Desktop") },
@@ -124,6 +125,7 @@ Item {
         switch (id) {
         case "net": return naomiPhone.wifi.state === "connected" ? naomiPhone.wifi.ssid : Theme.wifiLabel(naomiPhone.wifi)
         case "display": return Math.round(naomiDisplay.refreshHz) + Lang.t(" гц", " hz")
+        case "glyph": return naomiPhone.available && naomiPhone.glyph.available ? Lang.t("ручное управление", "manual control") : Lang.t("нужна правка ядра", "kernel patch needed")
         case "sound": return naomiPhone.audio.muted ? Lang.t("без звука", "muted") : naomiPhone.audio.volume + "%"
         case "themes": return (rings ? Lang.t("кольца", "rings") : Lang.t("витрина", "showcase")) + (naomiWallpaper.current.toString() !== "" ? Lang.t(" · обои", " · wallpaper") : "")
         case "desk": return !naomiStream.enabled ? Lang.t("выкл", "off") : deskLive.length ? Lang.t("экранов: ", "screens: ") + deskLive.length : Lang.t("ждёт экран", "waiting for a screen")
@@ -271,6 +273,12 @@ Item {
             onBluetoothRequested: root.sub = "bluetooth"
         }
         SetDisplayPage { anchors.fill: parent; visible: root.shown === "display"; sys: root.sys; onBackRequested: root.back() }
+        SetGlyphPage {
+            anchors.fill: parent
+            visible: root.shown === "glyph"
+            testActive: root.open && root.section === "glyph" && naomiPower.displayOn
+            onBackRequested: root.back()
+        }
         SetSoundPage { anchors.fill: parent; visible: root.shown === "sound"; onBackRequested: root.back() }
         SetThemesPage {
             anchors.fill: parent

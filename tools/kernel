@@ -3,7 +3,7 @@
 #   tools/kernel status   — какое ядро на телефоне, закреплено ли, есть ли правка заряда
 #   tools/kernel update   — обновить рецепты системы в виртуалке (pmaports) и показать, какое ядро там сейчас
 #   tools/kernel build    — собрать пакет ядра: исходники системы + наш рецепт; пакет — в images/ (≈ 17 минут)
-#   tools/kernel install  — поставить собранный пакет на телефон и закрепить версию (нужен NAOMI_SUDO=пароль)
+#   tools/kernel install  — поставить собранный пакет на телефон и закрепить версию (пароль спросит sudo)
 # Сборка идёт в виртуалке Lima «nura» (pmbootstrap). Версия нашего пакета — как у системы, но выпуск +100
 # (7.2.9-r3 → 7.2.9-r103): по ней видно, что ядро наше, и обновление системы его не заменит. Плюс число из
 # device/kernel/release-bump — его поднимают, когда ядро менялось после открытого выпуска.
@@ -65,16 +65,32 @@ build)
 install)
     apk=$(ls -t images/$PKG-*-r1[0-9][0-9].apk | head -1)
     ver=$(basename "$apk" .apk); ver=${ver#$PKG-}
-    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
-    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$apk" "$PHONE:/tmp/kernel.apk"
+    staging=$("${SSH[@]}" 'mktemp -d /tmp/naomi-kernel.XXXXXXXX')
+    cleanup_kernel_staging() {
+        "${SSH[@]}" "rm -f '$staging/kernel.apk' '$staging/install.sh' && rmdir '$staging'" || true
+    }
+    trap cleanup_kernel_staging EXIT
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$apk" "$PHONE:$staging/kernel.apk"
     # ставим пакет (система сама соберёт загрузочный образ и запишет его в раздел boot) и закрепляем версию:
     # «apk upgrade» дальше обновляет всё, кроме ядра
-    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
-        set -e
-        apk add --allow-untrusted /tmp/kernel.apk 2>&1 | tail -15
-        sed -i \"/^$PKG/d\" /etc/apk/world; echo \"$PKG=$ver\" >> /etc/apk/world
-        rm -f /tmp/kernel.apk
-        echo \"закреплено: \$(grep $PKG /etc/apk/world)\"'"
+    "${SSH[@]}" "cat > '$staging/install.sh'" <<'INSTALL'
+set -eu
+apk add --allow-untrusted "$1"
+[ "$(apk info -e -v "$2")" = "$2-$3" ]
+world=$(mktemp /etc/apk/world.XXXXXXXX)
+trap 'rm -f "$world"' EXIT
+sed -E "/^$2([=<>~].*)?$/d" /etc/apk/world > "$world"
+printf '%s=%s\n' "$2" "$3" >> "$world"
+chmod 644 "$world"
+mv "$world" /etc/apk/world
+printf 'закреплено: %s=%s\n' "$2" "$3"
+INSTALL
+    command="sh '$staging/install.sh' '$staging/kernel.apk' '$PKG' '$ver'"
+    if [ -n "${NAOMI_SUDO:-}" ]; then
+        printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' $command"
+    else
+        ssh -t "$PHONE" "sudo $command"
+    fi
     echo "поставлено $ver. Ядро сменится после перезагрузки; потом — tools/kernel status"
     ;;
 *)

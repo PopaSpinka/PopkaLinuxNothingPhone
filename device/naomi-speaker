@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+[ -r /proc/asound/NP1/id ] || exit 0
+export PULSE_SERVER="unix:${XDG_RUNTIME_DIR}/pulse/native"
+
+# На ядре с одним PCM штатный UCM ищет также выход на наушники и входы микрофонов.
+# Если PulseAudio уже создал выход карты NP1, оставляем его.
+ready=false
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if sinks=$(pactl list short sinks 2>/dev/null); then
+        ready=true
+        break
+    fi
+    sleep .2
+done
+if [ "$ready" = false ]; then
+    echo "PulseAudio не ответил при подключении динамиков" >&2
+    exit 1
+fi
+if printf '%s\n' "$sinks" | awk '$2 == "naomi.speaker" || $2 ~ /^alsa_output\.platform-sound\./ { found = 1 } END { exit !found }'; then
+    exit 0
+fi
+
+# DSP открывает MultiMedia1 для приложений только после выбора выхода I2S.
+amixer -q -D hw:NP1 cset "name=PRI_MI2S_RX Audio Mixer MultiMedia1" 1
+pactl load-module module-alsa-sink device=hw:NP1,0 sink_name=naomi.speaker \
+    channels=2 rate=48000 format=s16le mmap=0 tsched=0 \
+    'sink_properties="device.description=Speaker device.form_factor=internal"' >/dev/null

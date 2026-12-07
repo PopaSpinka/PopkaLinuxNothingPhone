@@ -117,7 +117,8 @@ fastboot reboot
 
 ## 6. First login
 
-The phone boots Nura with the Phosh shell. Networking over the USB cable does not work, so:
+The phone boots Nura with the Phosh shell. With the system kernel, networking over the USB cable does not work yet
+(our kernel from step 8 fixes it), so:
 
 1. Connect Wi-Fi on the phone screen.
 2. Log in from the computer:
@@ -168,7 +169,7 @@ sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-pr
   libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils qt6-qtwebengine-dev
 ```
 
-Access to the screen and touch without root, and services that keep running after SSH closes:
+Access to the screen, touch, and sound card without root, and services that keep running after SSH closes:
 
 ```bash
 sudo addgroup <login> video
@@ -176,6 +177,10 @@ sudo addgroup <login> video
 
 ```bash
 sudo addgroup <login> input
+```
+
+```bash
+sudo addgroup <login> audio
 ```
 
 ```bash
@@ -210,7 +215,7 @@ The tools assume the phone login is the same as your user name on the computer. 
 ## 8. Kernel with battery charge control and cameras (optional)
 
 The shell works without it, but the Battery page cannot control charging and no camera starts. A ready kernel package is attached
-to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r103.apk`). Put it into `images/` and run:
+to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r109.apk`). Put it into `images/` and run:
 
 ```bash
 NAOMI_SUDO=<password> tools/kernel install

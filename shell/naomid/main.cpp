@@ -10,6 +10,7 @@
 #include "cell.h"
 #include "charge.h"
 #include "diag.h"
+#include "glyph.h"
 #include "gpu.h"
 #include "net.h"
 #include "perf.h"
@@ -31,6 +32,8 @@ int main(int argc, char **argv)
     // «naomid --charge-on»: разрешить заряд и выйти (ExecStopPost службы: если её убили с остановленным зарядом)
     if (app.arguments().contains("--charge-on"))
         return Charge::allowNow() ? 0 : 1;
+    if (app.arguments().contains("--glyph-off"))
+        return Glyph::turnOff() ? 0 : 1;
 
     QDBusConnection bus = QDBusConnection::systemBus();
     if (!bus.isConnected()) {
@@ -39,6 +42,7 @@ int main(int argc, char **argv)
     }
     Battery battery;
     Charge charge;
+    Glyph glyph;
     Wifi wifi;
     Cell cell;
     Audio audio;
@@ -54,7 +58,7 @@ int main(int argc, char **argv)
     Diag diag;
     // сначала объекты, потом имя: клиент, увидевший имя, сразу находит всё
     for (BusObject *o :
-         std::initializer_list<BusObject *>{&battery, &charge, &wifi, &cell, &audio, &bluetooth, &sensors, &net, &cable, &gpu,
+         std::initializer_list<BusObject *>{&battery, &charge, &glyph, &wifi, &cell, &audio, &bluetooth, &sensors, &net, &cable, &gpu,
                                              &perf, &system, &android, &update, &diag})
         if (!o->publish())
             return 1;

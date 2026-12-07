@@ -19,6 +19,7 @@ ExecStart=/usr/local/lib/naomi/naomid
 WatchdogSec=180
 NotifyAccess=main
 ExecStopPost=-/usr/local/lib/naomi/naomid --charge-on
+ExecStopPost=-/usr/local/lib/naomi/naomid --glyph-off
 Restart=on-failure
 RestartSec=1
 NoNewPrivileges=yes

@@ -1,0 +1,122 @@
+Subject: [PATCH] leds: expose the Spacewar red recording LED
+
+diff --git a/drivers/leds/leds-aw21018.c b/drivers/leds/leds-aw21018.c
+index 6099485..c9a50ce 100644
+--- a/drivers/leds/leds-aw21018.c
++++ b/drivers/leds/leds-aw21018.c
+@@ -65,6 +65,9 @@
+ #define AW210XX_MAX_BRIGHTNESS		255
+ #define AW210XX_UPDATE_BR_SL		0x00
+ #define AW210XX_GLOBAL_CURRENT_EVT	160
++/* Nothing's video effect drives channel 17 up to PWM 3840. */
++#define AW21018_RECORDING_CHANNEL	17
++#define AW21018_RECORDING_PWM_MAX	3840
+ 
+ /*
+  * Each entry gives the physical channels for one logical Glyph. Order:
+@@ -97,6 +100,7 @@ struct aw21018 {
+ 	struct led_classdev cdev;
+ 	struct mutex lock;
+ 	u8 frame[AW21018_GLYPH_COUNT];
++	u8 recording;
+ 	bool manual;
+ };
+ 
+@@ -189,7 +193,9 @@ static int aw21018_chip_init(struct aw21018 *aw)
+ static int aw21018_write_pwm(struct aw21018 *aw, u8 channel, u8 brightness)
+ {
+ 	u8 offset = (channel - 1) * 2;
+-	u16 br = DIV_ROUND_CLOSEST(brightness * AW210XX_BR_MAX,
++	u16 max_pwm = channel == AW21018_RECORDING_CHANNEL ?
++		AW21018_RECORDING_PWM_MAX : AW210XX_BR_MAX;
++	u16 br = DIV_ROUND_CLOSEST(brightness * max_pwm,
+ 				   AW210XX_MAX_BRIGHTNESS);
+ 	int ret;
+ 
+@@ -199,7 +205,7 @@ static int aw21018_write_pwm(struct aw21018 *aw, u8 channel, u8 brightness)
+ 	return aw210xx_write(aw, AW210XX_REG_BR00L + offset + 1, br >> 8);
+ }
+ 
+-static int aw21018_apply_frame(struct aw21018 *aw, const u8 *frame)
++static int aw21018_apply_frame(struct aw21018 *aw, const u8 *frame, u8 recording)
+ {
+ 	size_t i, j;
+ 	int ret;
+@@ -216,9 +222,16 @@ static int aw21018_apply_frame(struct aw21018 *aw, const u8 *frame)
+ 		}
+ 	}
+ 
++	ret = aw21018_write_pwm(aw, AW21018_RECORDING_CHANNEL, recording);
++	if (ret < 0)
++		return ret;
++
+ 	ret = aw210xx_write(aw, AW210XX_REG_UPDATE, AW210XX_UPDATE_BR_SL);
+-	if (!ret)
+-		memcpy(aw->frame, frame, sizeof(aw->frame));
++	if (!ret) {
++		if (frame != aw->frame)
++			memcpy(aw->frame, frame, sizeof(aw->frame));
++		aw->recording = recording;
++	}
+ 	return ret;
+ }
+ 
+@@ -232,7 +245,7 @@ static int aw210xx_brightness_set(struct led_classdev *cdev,
+ 	memset(frame, brightness, sizeof(frame));
+ 	mutex_lock(&aw->lock);
+ 	if (!aw->manual)
+-		ret = aw21018_apply_frame(aw, frame);
++		ret = aw21018_apply_frame(aw, frame, aw->recording);
+ 	mutex_unlock(&aw->lock);
+ 
+ 	if (ret < 0)
+@@ -282,7 +295,7 @@ static ssize_t glyph_frame_store(struct device *dev, struct device_attribute *at
+ 		goto free_text;
+ 
+ 	mutex_lock(&aw->lock);
+-	ret = aw21018_apply_frame(aw, frame);
++	ret = aw21018_apply_frame(aw, frame, aw->recording);
+ 	if (!ret)
+ 		aw->manual = memchr_inv(frame, 0, sizeof(frame)) != NULL;
+ 	mutex_unlock(&aw->lock);
+@@ -293,8 +306,40 @@ free_text:
+ }
+ static DEVICE_ATTR_RW(glyph_frame);
+ 
++static ssize_t recording_brightness_show(struct device *dev,
++					 struct device_attribute *attr, char *buf)
++{
++	struct aw21018 *aw = dev_get_drvdata(dev);
++	u8 recording;
++
++	mutex_lock(&aw->lock);
++	recording = aw->recording;
++	mutex_unlock(&aw->lock);
++	return sysfs_emit(buf, "%u\n", recording);
++}
++
++static ssize_t recording_brightness_store(struct device *dev,
++					  struct device_attribute *attr,
++					  const char *buf, size_t count)
++{
++	struct aw21018 *aw = dev_get_drvdata(dev);
++	u8 recording;
++	int ret;
++
++	ret = kstrtou8(buf, 10, &recording);
++	if (ret < 0)
++		return ret;
++
++	mutex_lock(&aw->lock);
++	ret = aw21018_apply_frame(aw, aw->frame, recording);
++	mutex_unlock(&aw->lock);
++	return ret < 0 ? ret : count;
++}
++static DEVICE_ATTR_RW(recording_brightness);
++
+ static struct attribute *aw21018_glyph_attrs[] = {
+ 	&dev_attr_glyph_frame.attr,
++	&dev_attr_recording_brightness.attr,
+ 	NULL,
+ };
+ 

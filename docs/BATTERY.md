@@ -61,12 +61,12 @@ sudo journalctl -u naomid | grep charge
 `boot/dtbs/qcom/sm7325-nothing-spacewar.dtb`, склеить (`cat vmlinuz dtb > kernel-dtb`), затем
 
 ```sh
-tools/bootimg-swap-kernel.py images/boot-phone-20261202.img kernel-dtb images/boot-try.img
+python3 tools/bootimg-swap-kernel.py images/boot-phone-20261202.img kernel-dtb images/boot-try.img
 fastboot boot images/boot-try.img
 ```
 
 Правка меняет описание железа (как правка камеры) — новый `dtb` дать ещё и четвёртым доводом:
-`tools/bootimg-swap-kernel.py старый.img kernel-dtb новый.img sm7325-nothing-spacewar.dtb`.
+`python3 tools/bootimg-swap-kernel.py старый.img kernel-dtb новый.img sm7325-nothing-spacewar.dtb`.
 
 ## Правила заряда (что говорит наука)
 

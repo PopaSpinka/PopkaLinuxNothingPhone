@@ -22,6 +22,7 @@ const char PULSE_COOKIE[] = "/run/naomid/pulse-cookie";   // копия ключ
 const int STEP = 5;
 const char DESK_SINK[] = "naomi.desk";   // выход «Монитор»: пустой (module-null-sink), его монитор снимает оболочка
 const char PHONE_SINK[] = "sink.primary_output";   // динамик телефона (PulseAudio-droid; порт — динамик или трубка)
+const char SPACEWAR_SINK[] = "naomi.speaker";   // встроенные динамики NP1 через ALSA
 // громкость и «без звука» каждого выхода — здесь: PulseAudio их не помнит (module-device-restore у Ubuntu Touch не
 // загружен), после перезагрузки или его перезапуска динамик был на 100 %
 const char STATE_FILE[] = "/var/lib/naomi/state/audio.json";
@@ -42,6 +43,8 @@ QString kindOf(const QString &sink, const QString &port)
 {
     if (sink == QLatin1String(DESK_SINK))
         return "desk";
+    if (sink == QLatin1String(SPACEWAR_SINK))
+        return "speaker";
     if (sink.startsWith("bluez_") || port.contains("a2dp") || port.contains("sco"))
         return "bluetooth";
     if (port.contains("speaker"))
@@ -241,6 +244,19 @@ void Audio::refresh()
             set("Headphones", bluez.value(m_btSink));
             m_default = def;
             m_sinks = names;
+            if (names.contains(QLatin1String(SPACEWAR_SINK))) {
+                m_phoneSink = QLatin1String(SPACEWAR_SINK);
+            } else if (names.contains(QLatin1String(PHONE_SINK))) {
+                m_phoneSink = QLatin1String(PHONE_SINK);
+            } else {
+                m_phoneSink.clear();
+                for (const QString &name : names) {
+                    if (name.startsWith(QLatin1String("alsa_output.platform-sound."))) {
+                        m_phoneSink = name;
+                        break;
+                    }
+                }
+            }
             // звук — куда велит порядок: наушники подключились или пропали, «Монитор» пропал (PulseAudio
             // перезапустился — создать заново, с прежней громкостью), выход сменил кто-то другой
             if (!m_deskGoing && m_routeReady)
@@ -310,10 +326,10 @@ QString Audio::wantedSink() const
             return DESK_SINK;
         if (kind == QLatin1String("bluetooth") && !m_btSink.isEmpty())
             return m_btSink;
-        if (kind == QLatin1String("phone"))
-            return PHONE_SINK;
+        if (kind == QLatin1String("phone") && !m_phoneSink.isEmpty())
+            return m_phoneSink;
     }
-    return PHONE_SINK;
+    return m_phoneSink;
 }
 
 // Звук — на нужный выход (по последнему перечитыванию). Потоки, что идут «по умолчанию» (браузер, Android), PulseAudio
@@ -321,6 +337,8 @@ QString Audio::wantedSink() const
 void Audio::route(bool audible)
 {
     const QString want = wantedSink();
+    if (want.isEmpty())
+        return;
     if (want == QLatin1String(DESK_SINK) && m_default != want) {
         goDesk(audible);
         return;

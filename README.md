@@ -26,20 +26,24 @@ all on Linux, all connected, all driven by my own agent.**
 - **No banking apps, no Uber, no other service apps.** It is a unique system, they will never run here.
   That is fine with me: I keep a second phone (an iPhone) for banks. This phone gets its own SIM card and
   accounts with nothing valuable in them, so a break-in would not hurt.
-- **It is early.** Sound, calls and vibration do not work yet. Flashing erases the phone. You do it at your own risk.
+- **It is early.** Flashing erases the phone. You do it at your own risk.
 
 ## What works today
 
 | Works | Not yet |
 |---|---|
-| Own shell at boot, 120 Hz, touch, inertial scrolling | Sound output |
+| Own shell at boot, 120 Hz, touch, inertial scrolling | Microphone input |
 | Always-On Display, double tap to wake | Calls |
-| Settings with live data: network, display, sound, themes, battery, system | Vibration, fingerprint |
-| Wi-Fi and Bluetooth (status, lists) | Networking over the USB cable |
+| Settings with live data: network, display, sound, themes, battery, system | Fingerprint unlock |
+| Wi-Fi and Bluetooth (status, lists) | Phone as a flash drive or file transfer over USB; USB flash drives and keyboards (OTG, not tested) |
 | Wallpaper you move and zoom with your fingers | GPS, NFC (not tested) |
 | Gallery: photo grid you pinch from 3 to 6 per row, full-screen viewer | Video playback |
 | Browser on Chromium (Qt WebEngine): mobile sites, 120 Hz scrolling, downloads, PDF, optional ad blocking, YouTube | Netflix and other DRM video; tabs are basic |
 | Camera: photos with all three cameras (main, ultrawide, front), autofocus on the rear ones | Video, tap to focus, color calibration; focus and exposure of the main camera are unstable |
+| Manual [Glyph control](docs/GLYPH.md) in Settings, including the red recording light with the `r107` kernel and updated `naomid` | |
+| [Audio playback through the built-in speakers](docs/HARDWARE.md#звук-из-приложений) with the `r108` kernel or later and updated services from `tools/phone install` | |
+| [Vibration through `feedbackd`](docs/HARDWARE.md#вибромотор) with the `r109` kernel and the device rule from `tools/phone install`. Confirmed on the phone after reboot. | |
+| [Networking over the USB cable](docs/HARDWARE.md#сеть-по-кабелю): SSH and about 300 Mbit/s to the computer, survives reboots and replugging. Needs the `r109` kernel | |
 | Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
 | System updates from the shell, with rollback | |
 | **Desktop-computer mode for the battery**: the phone lives on the cable and holds 45–55 % so the battery does not wear out. Done with my own patched kernel | |
@@ -63,7 +67,7 @@ Details, honestly marked as "tested" and "not tested": [docs/STATUS.md](docs/STA
 - [ ] **My desktop computer** in the same ecosystem, everything talking to everything.
 - [ ] **My own agent** that controls all of it.
 - [ ] **My own apps** for the phone.
-- [ ] **Drivers**: sound, calls, vibration, camera, Glyph lights.
+- [ ] **Hardware support**: microphones, calls, and camera improvements.
 - [ ] **Power use**: make the battery last.
 - [ ] A ready-to-flash image, so nobody has to build anything.
 

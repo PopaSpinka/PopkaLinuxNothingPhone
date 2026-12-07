@@ -1,0 +1,2 @@
+# Mark the force-feedback input device as a vibration motor for feedbackd.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="qcom-spmi-haptics", ENV{FEEDBACKD_TYPE}="vibra", TAG+="uaccess"

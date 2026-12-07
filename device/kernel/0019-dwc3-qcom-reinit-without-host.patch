@@ -1,0 +1,216 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] usb: dwc3: qcom: re-initialise the block while VBUS is present and no host enumerated
+
+On the Nothing Phone (1) (sm7325-nothing-spacewar) the USB 2.0 link works
+from boot until the ADSP (charger firmware, pmic_glink) starts, then dies:
+the controller stays in "not attached" or "default", the host never
+finishes enumeration again. Soft connect, UDC rebind, role writes and
+cable replug do not help; unbinding and rebinding dwc3-qcom does.
+
+Do the same without tearing down the role switch. On every change of the
+charger's USB power supply (plug, unplug, ADSP start) and on every switch
+to device role, check after a moment: if VBUS is present and the gadget
+is not addressed or configured, take the core through suspend/resume
+(PHY exit/init) with a block reset in between and re-apply the QSCRATCH
+settings. Up to three tries per plug, nothing runs while idle.
+
+--- a/drivers/usb/dwc3/dwc3-qcom.c	2026-12-06 20:09:37
++++ b/drivers/usb/dwc3/dwc3-qcom.c	2026-12-06 20:22:28
+@@ -19,6 +19,8 @@
+ #include <linux/iopoll.h>
+ #include <linux/usb/hcd.h>
+ #include <linux/usb.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
+ #include "core.h"
+ #include "glue.h"
+ 
+@@ -85,8 +87,26 @@
+ 	struct icc_path		*icc_path_apps;
+ 
+ 	enum usb_role		current_role;
++
++	/*
++	 * Nothing Phone (1): the ADSP charger firmware breaks the USB 2.0
++	 * link when it starts, and the controller does not recover by
++	 * itself, not even on a cable replug. While VBUS is present and
++	 * no host has enumerated us, re-initialise the block (a few times
++	 * per plug). Driven by charger events, no polling while idle.
++	 */
++	struct delayed_work	reinit_work;
++	struct notifier_block	psy_nb;
++	unsigned int		reinit_tries;
++	bool			select_utmi_clk;
+ };
+ 
++#define DWC3_QCOM_USB_PSY		"qcom-battmgr-usb"
++#define DWC3_QCOM_VBUS_MIN_UV		4000000
++#define DWC3_QCOM_REINIT_DELAY_MS	1500
++#define DWC3_QCOM_REINIT_RETRY_MS	4000
++#define DWC3_QCOM_REINIT_MAX_TRIES	3
++
+ #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
+ 
+ static inline void dwc3_qcom_setbits(void __iomem *base, u32 offset, u32 val)
+@@ -556,12 +576,128 @@
+ 	}
+ 
+ 	return 0;
++}
++
++static bool dwc3_qcom_vbus_present(struct dwc3_qcom *qcom)
++{
++	union power_supply_propval val = {};
++	struct power_supply *psy;
++	int ret;
++
++	psy = power_supply_get_by_name(DWC3_QCOM_USB_PSY);
++	if (!psy)
++		return false;
++	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
++	power_supply_put(psy);
++
++	return !ret && val.intval >= DWC3_QCOM_VBUS_MIN_UV;
++}
++
++static bool dwc3_qcom_host_enumerated(struct dwc3 *dwc)
++{
++	if (!dwc->gadget)
++		return true;
++
++	switch (dwc->gadget->state) {
++	case USB_STATE_ADDRESS:
++	case USB_STATE_CONFIGURED:
++	case USB_STATE_SUSPENDED:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static void dwc3_qcom_reinit_work(struct work_struct *work)
++{
++	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
++					      struct dwc3_qcom, reinit_work);
++	struct dwc3 *dwc = &qcom->dwc;
++	int ret;
++
++	if (!dwc3_qcom_vbus_present(qcom)) {
++		qcom->reinit_tries = 0;
++		return;
++	}
++
++	mutex_lock(&dwc->mutex);
++
++	if (qcom->current_role != USB_ROLE_DEVICE ||
++	    dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE ||
++	    !dwc->gadget_driver)
++		goto out;
++
++	if (dwc3_qcom_host_enumerated(dwc)) {
++		if (qcom->reinit_tries)
++			dev_info(qcom->dev, "usb: host enumerated after %u re-init(s)\n",
++				 qcom->reinit_tries);
++		qcom->reinit_tries = 0;
++		goto out;
++	}
++
++	if (qcom->reinit_tries >= DWC3_QCOM_REINIT_MAX_TRIES)
++		goto out;
++
++	qcom->reinit_tries++;
++	dev_info(qcom->dev, "usb: VBUS present, no host (state %s), re-init %u\n",
++		 usb_state_string(dwc->gadget->state), qcom->reinit_tries);
++
++	pm_runtime_get_sync(qcom->dev);
++
++	ret = dwc3_pm_suspend(dwc);
++	if (ret) {
++		dev_warn(qcom->dev, "usb: re-init: suspend failed: %d\n", ret);
++		goto put;
++	}
++
++	/* the same block reset as at probe: QSCRATCH and PHY glue start over */
++	reset_control_assert(qcom->resets);
++	usleep_range(10, 1000);
++	reset_control_deassert(qcom->resets);
++
++	if (qcom->select_utmi_clk)
++		dwc3_qcom_select_utmi_clk(qcom);
++	dwc3_qcom_vbus_override_enable(qcom, true);
++
++	ret = dwc3_pm_resume(dwc);
++	if (ret)
++		dev_warn(qcom->dev, "usb: re-init: resume failed: %d\n", ret);
++
++	mod_delayed_work(system_dfl_wq, &qcom->reinit_work,
++			 msecs_to_jiffies(DWC3_QCOM_REINIT_RETRY_MS));
++put:
++	pm_runtime_mark_last_busy(qcom->dev);
++	pm_runtime_put(qcom->dev);
++out:
++	mutex_unlock(&dwc->mutex);
++}
++
++static int dwc3_qcom_psy_notifier(struct notifier_block *nb,
++				  unsigned long event, void *data)
++{
++	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom, psy_nb);
++	struct power_supply *psy = data;
++
++	if (event != PSY_EVENT_PROP_CHANGED ||
++	    strcmp(psy->desc->name, DWC3_QCOM_USB_PSY))
++		return NOTIFY_DONE;
++
++	/* only re-arm; a pending retry keeps its time */
++	queue_delayed_work(system_dfl_wq, &qcom->reinit_work,
++			   msecs_to_jiffies(DWC3_QCOM_REINIT_DELAY_MS));
++	return NOTIFY_OK;
+ }
+ 
+ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
+ {
+ 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+ 
++	if (next_role == USB_ROLE_DEVICE) {
++		qcom->reinit_tries = 0;
++		mod_delayed_work(system_dfl_wq, &qcom->reinit_work,
++				 msecs_to_jiffies(DWC3_QCOM_REINIT_DELAY_MS));
++	}
++
+ 	if (qcom->current_role == next_role)
+ 		return;
+ 
+@@ -682,6 +818,8 @@
+ 				"qcom,select-utmi-as-pipe-clk");
+ 	if (ignore_pipe_clk)
+ 		dwc3_qcom_select_utmi_clk(qcom);
++	qcom->select_utmi_clk = ignore_pipe_clk;
++	INIT_DELAYED_WORK(&qcom->reinit_work, dwc3_qcom_reinit_work);
+ 
+ 	qcom->mode = usb_get_dr_mode(dev);
+ 
+@@ -717,6 +855,12 @@
+ 
+ 	wakeup_source = of_property_read_bool(dev->of_node, "wakeup-source");
+ 	device_init_wakeup(&pdev->dev, wakeup_source);
++
++	if (of_machine_is_compatible("nothing,spacewar")) {
++		qcom->psy_nb.notifier_call = dwc3_qcom_psy_notifier;
++		if (power_supply_reg_notifier(&qcom->psy_nb))
++			qcom->psy_nb.notifier_call = NULL;
++	}
+ 
+ 	qcom->is_suspended = false;
+ 
+@@ -735,6 +879,10 @@
+ 	struct dwc3 *dwc = platform_get_drvdata(pdev);
+ 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+ 
++	if (qcom->psy_nb.notifier_call)
++		power_supply_unreg_notifier(&qcom->psy_nb);
++	cancel_delayed_work_sync(&qcom->reinit_work);
++
+ 	if (pm_runtime_resume_and_get(qcom->dev) < 0)
+ 		return;
+ 

@@ -5,6 +5,7 @@ Description=PopkaLinuxNothingPhone — PulseAudio
 
 [Service]
 ExecStart=/usr/bin/pulseaudio --daemonize=no --exit-idle-time=-1 --log-target=stderr
+ExecStartPost=-/bin/sh %h/naomi/device/naomi-speaker
 Restart=on-failure
 RestartSec=1
 

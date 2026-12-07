@@ -76,7 +76,7 @@ sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-pr
   libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils qt6-qtwebengine-dev
 ```
 
-Доступ к экрану и вводу без root — пользователь в группах `video` и `input`:
+Доступ к экрану, вводу и звуковой карте без root дают группы `video`, `input` и `audio`.
 
 ```bash
 sudo addgroup <логин> video
@@ -84,6 +84,10 @@ sudo addgroup <логин> video
 
 ```bash
 sudo addgroup <логин> input
+```
+
+```bash
+sudo addgroup <логин> audio
 ```
 
 После смены групп перезапустить сеанс: `sudo systemctl restart user@10000` (или перезагрузка).
@@ -155,8 +159,11 @@ sudo loginctl enable-linger <логин>
 | `naomid.service` | `/etc/systemd/system/` | автозапуск, состояние в `/var/lib/naomi/state` |
 | `org.naomi.Phone.conf` | `/etc/dbus-1/system.d/` | звать службу могут только пользователь телефона и root |
 | `90-naomi-backlight.rules` | `/etc/udev/rules.d/` | яркость — оболочке без root (группа `video`) |
+| `72-naomi-spacewar-haptics.rules` | `/etc/udev/rules.d/` | помечает вибромотор для штатного сервиса `feedbackd` |
+| `91-naomi-spacewar-audio.rules` | `/etc/udev/rules.d/` | исключение встроенной карты `NP1` из автоматического поиска PulseAudio |
 | `90-naomi-logind.conf` | `/etc/systemd/logind.conf.d/` | кнопка питания — оболочке; иначе система по ней выключает телефон |
 | `naomi-shell.service`, `naomi-pulseaudio.service` | `~/.config/systemd/user/` | оболочка и звуковой сервер |
+| `naomi-speaker` | `~/naomi/device/` | подключает встроенные динамики при запуске PulseAudio |
 
 PulseAudio в Nura запускал сеанс GNOME; без Phosh запускать его некому, поэтому своя служба.
 
@@ -167,7 +174,7 @@ PulseAudio в Nura запускал сеанс GNOME; без Phosh запуск�
 | Battery | UPower + `/sys/class/power_supply/qcom-battmgr-bat` | работает: процент, заряд, ток, тепло |
 | Wifi | NetworkManager | работает: сеть, сила, список сетей рядом. Устройство ищет по признаку, не по имени (`wld0` после systemd 263). Подключение к новой сети с экрана не проверяли |
 | Bluetooth | BlueZ | работает: включён, видит устройства рядом. Сопряжение не проверяли |
-| Audio | PulseAudio (`pactl`) | служба подключилась, громкость меняется; но настоящего выхода нет — звук на этом телефоне пока не работает (HARDWARE.md), есть только пустой выход |
+| Audio | PulseAudio (`pactl`) | `tools/phone install` добавляет доступ к карте `NP1` через группу `audio`. Звук приложений идёт на `naomi.speaker`. [HARDWARE.md](HARDWARE.md#звук-из-приложений) |
 | System | `systemctl` | перезагрузка и выключение — не проверяли с экрана |
 | Update | скрипт `naomi-update` (`apk`) | работает: проверка, список, известия, установка (2 декабря 2026 — 19 пакетов). Возврат всех пакетов на деле не проверен, только пробой (UPDATE.md) |
 | Cell | ModemManager (переписан с oFono) | работает: плитка показывает «нет SIM». С SIM-картой (оператор, сила сигнала, выключатель модема) не проверяли |

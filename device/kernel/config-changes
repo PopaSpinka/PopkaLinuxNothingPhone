@@ -6,3 +6,7 @@ CONFIG_NVMEM_SPMI_SDAM=y
 CONFIG_NVMEM_REBOOT_MODE=y
 # датчик основной задней камеры Sony IMX766: драйвера в ядре системы нет, его вводит 0006-imx766-sensor-driver.patch
 CONFIG_VIDEO_IMX766=m
+# Драйвер Glyph встроен в ядро, чтобы проверить его через fastboot boot.
+CONFIG_LEDS_AW21018=y
+# Вибромотор на PM8350B. Встроен для проверки через fastboot boot.
+CONFIG_INPUT_QCOM_SPMI_HAPTICS=y
