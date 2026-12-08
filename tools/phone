@@ -1,6 +1,8 @@
 #!/bin/bash
 # Работа с телефоном с Mac по SSH (Wi-Fi). Описание — docs/PORT.md.
-#   tools/phone build   — скопировать shell/ на телефон и собрать
+#   tools/phone build   — собрать shell/ в двойнике на Mac (tools/twin) и положить готовое на телефон
+#   tools/phone build-on-phone — старый способ: собрать на самом телефоне (запасной)
+#   tools/phone slim [check] — из свежей Nura сделать нашу систему: убрать Phosh и программы Nura (docs/INSTALL.md)
 #   tools/phone install — поставить службы: оболочку и системную часть (naomid, шина, яркость)
 #   tools/phone run     — (пере)запустить оболочку на экране
 #   tools/phone stop    — остановить оболочку
@@ -27,7 +29,7 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-ne
 RT='export XDG_RUNTIME_DIR=/run/user/$(id -u);'
 
 case "${1:-}" in
-build)
+build|build-on-phone)
     "${SSH[@]}" 'mkdir -p ~/naomi/src ~/.local/share/fonts'
     rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" shell/ "$PHONE:naomi/src/"
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" assets/fonts/ "$PHONE:.local/share/fonts/"
@@ -41,20 +43,43 @@ build)
     # запасной шрифт для Google Sans Flex (кириллица — из Google Sans)
     "${SSH[@]}" 'mkdir -p ~/.config/fontconfig/conf.d'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 device/fonts-naomi.conf "$PHONE:.config/fontconfig/conf.d/60-naomi.conf"
-    "${SSH[@]}" 'fc-cache; cd ~/naomi && { [ -f build/build.ninja ] || cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null; } && ninja -C build'
+    "${SSH[@]}" 'fc-cache'
+    # двойника нет (tools/twin make не делали или нет виртуалки) — собираем на телефоне, как раньше
+    if [ "$1" = build-on-phone ] || ! tools/twin exists; then
+        # сборка на самом телефоне: нужны компиляторы на телефоне (docs/INSTALL.md)
+        "${SSH[@]}" 'cd ~/naomi && { [ -f build/build.ninja ] || cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null; } && ninja -C build'
+    else
+        # сборка — в «двойнике» телефона на Mac (tools/twin); на телефон едет только готовое
+        tools/twin status >/dev/null || { tools/twin status || true; echo "двойник отстал от телефона: tools/twin make" >&2; exit 1; }
+        tools/twin build
+        rsync -a --checksum -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" \
+            --exclude=CMakeFiles/ --exclude='*_autogen/' --exclude='*.o' --exclude='.ninja*' --exclude=build.ninja \
+            --exclude=CMakeCache.txt --exclude='*.cmake' --exclude='*.json' --exclude=.qt/ --exclude=.rcc/ --exclude=meta_types/ \
+            build/phone/ "$PHONE:naomi/build/"
+    fi
+    ;;
+slim)
+    # device/base/slim.sh на телефоне; rsync на свежей системе ещё нет — файлы едут через tar
+    "${SSH[@]}" 'mkdir -p ~/naomi/device'
+    tar cf - -C device base | "${SSH[@]}" 'tar xf - -C ~/naomi/device'
+    if [ "${2:-}" = check ]; then
+        "${SSH[@]}" 'sh ~/naomi/device/base/slim.sh check'
+    else
+        ssh -t "$PHONE" 'sudo sh ~/naomi/device/base/slim.sh'
+    fi
     ;;
 install)
     # службы: оболочка (пользователя, автозапуск) и системная часть — naomid, шина, яркость, кнопка питания.
     # Системной части нужен root: пароль sudo спросит телефон (или NAOMI_SUDO=пароль в окружении)
     "${SSH[@]}" 'mkdir -p ~/.config/systemd/user ~/naomi/device'
-    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-shell.service device/naomi-pulseaudio.service "$PHONE:.config/systemd/user/"
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-shell.service device/naomi-pulseaudio.service device/naomi-watch.service "$PHONE:.config/systemd/user/"
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/ "$PHONE:naomi/device/"
     if [ -n "${NAOMI_SUDO:-}" ]; then
         printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh ~/naomi/device/install-system.sh ~/naomi/build'
     else
         ssh -t "$PHONE" 'sudo sh ~/naomi/device/install-system.sh ~/naomi/build'
     fi
-    "${SSH[@]}" "$RT"' systemctl --user daemon-reload && systemctl --user enable naomi-shell naomi-pulseaudio && systemctl --user restart naomi-pulseaudio'
+    "${SSH[@]}" "$RT"' systemctl --user daemon-reload && systemctl --user enable naomi-shell naomi-pulseaudio naomi-watch && systemctl --user restart naomi-pulseaudio naomi-watch'
     ;;
 run)
     "${SSH[@]}" "$RT"' systemctl --user restart naomi-shell; sleep 2; systemctl --user is-active naomi-shell'

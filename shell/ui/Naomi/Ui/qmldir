@@ -1,6 +1,7 @@
 module Naomi.Ui
 singleton Theme 1.0 Theme.qml
 singleton Lang 1.0 Lang.qml
+singleton Weather 1.0 Weather.qml
 Caps 1.0 Caps.qml
 NSlider 1.0 NSlider.qml
 NToggle 1.0 NToggle.qml

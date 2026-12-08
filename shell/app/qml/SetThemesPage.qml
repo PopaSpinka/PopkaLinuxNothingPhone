@@ -99,7 +99,7 @@ SetPage {
 
     Item {   // обои главного экрана
         width: parent.width
-        height: 214
+        height: 268
         Text {
             text: Lang.t("Обои главного экрана", "Home screen wallpaper")
             font.family: Theme.soft
@@ -174,6 +174,32 @@ SetPage {
                         TapHandler { onTapped: page.wallRequested(tile.modelData) }
                     }
                 }
+            }
+        }
+        Item {   // яркость обоев: 20…100 % (Theme.look.wallBright; ShellView кладёт поверх обоев чёрный слой)
+            y: 204
+            width: parent.width; height: 50
+            opacity: naomiWallpaper.current.toString() !== "" ? 1 : 0.4
+            SetIcon { anchors.verticalCenter: parent.verticalCenter; name: "brightness_6"; color: Theme.muted }
+            NSlider {
+                anchors.left: parent.left; anchors.leftMargin: 40
+                anchors.right: brightText.left; anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                value: Theme.look.wallBright            // бегунок стоит там же, где проценты; темнее 20 % не бывает
+                onMoved: (v) => Theme.look.wallBright = Math.max(0.2, v)
+            }
+            Text {
+                id: brightText
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 46
+                horizontalAlignment: Text.AlignRight
+                text: Lang.num(Theme.look.wallBright * 100, 0) + " %"
+                font.family: Theme.soft
+                font.variableAxes: Theme.softAxes
+                font.pixelSize: 15
+                font.features: ({ "tnum": 1 })
+                color: Theme.dim
             }
         }
     }

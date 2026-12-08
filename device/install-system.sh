@@ -29,8 +29,11 @@ install -D -m 644 "$HERE/90-naomi-backlight.rules" /etc/udev/rules.d/90-naomi-ba
 install -D -m 644 "$HERE/91-naomi-spacewar-audio.rules" /etc/udev/rules.d/91-naomi-spacewar-audio.rules
 install -D -m 644 "$HERE/90-naomi-logind.conf" /etc/systemd/logind.conf.d/90-naomi.conf
 install -D -m 644 "$HERE/90-naomi-iio-restart.conf" /etc/systemd/system/iio-sensor-proxy.service.d/90-naomi-restart.conf
+# Настройки, которые в Nura приходят со связкой postmarketos-base-ui (docs/SYSTEM.md, «Своя связка»)
+sh "$HERE/base/files.sh"
 udevadm control --reload
 udevadm trigger --action=add --subsystem-match=backlight
+udevadm trigger --settle --action=change --sysname-match=udmabuf
 udevadm trigger --settle --action=change --subsystem-match=sound --attr-match=id=NP1
 for event in /sys/class/input/event*; do
     [ -r "$event/device/name" ] || continue

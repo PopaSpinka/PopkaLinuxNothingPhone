@@ -1,0 +1,23 @@
+# Что нужно для сборки оболочки (компиляторы и заголовки). Ставится в двойника на Mac (tools/twin make), а на
+# телефон — только если собирать прямо на нём (tools/phone build-on-phone, docs/INSTALL.md). По пакету в строке.
+# libcamera-dev и qt6-qtwebengine-dev сюда не вписаны: их версии — как у установленных libcamera и
+# qt6-qtwebengine. Двойник берёт наши сборки из images/ (tools/libcamera, tools/webengine), а если на телефоне
+# стоят пакеты системы — из репозитория.
+build-base
+cmake
+samurai
+pkgconf
+eudev-dev
+libdrm-dev
+libinput-dev
+mesa-dev
+wayland-dev
+qt6-qtbase-dev
+qt6-qtbase-private-dev
+qt6-qtdeclarative-dev
+qt6-qtdeclarative-private-dev
+qt6-qtshadertools-dev
+qt6-qtwayland-dev
+qt6-qtwayland-private-dev
+ffmpeg-dev
+pulseaudio-dev

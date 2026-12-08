@@ -1,11 +1,15 @@
 # Install: Nura and the shell on a Nothing Phone (1)
 
-This is what I did on December 1–2, 2026, written down step by step. I used a Mac. On Linux you can skip the
-virtual machine and run `pmbootstrap` directly.
+This is what I did on December 1–2, 2026, and the system cleanup of December 7, 2026, written down step by step.
+I used a Mac with an Apple chip. On Linux you can run `pmbootstrap` directly, without the virtual machine; for
+building the shell see "Another computer" in step 8.
+
+Steps 1–5 install Nura with the Phosh shell. Steps 6–8 turn it into our system and install our shell. Step 9 adds
+the kernel, camera and browser engine with my patches.
 
 **Everything on the phone is erased. You do this at your own risk.**
 
-What you need: a Nothing Phone (1) (model A063, code name `spacewar`), a USB cable, Wi-Fi, about 15 GB of free
+What you need: a Nothing Phone (1) (model A063, code name `spacewar`), a USB cable, Wi-Fi, about 20 GB of free
 disk space, `adb` and `fastboot` on your computer.
 
 Wherever you see `<login>`, put the user name you choose for the phone in step 3.
@@ -38,7 +42,7 @@ adb shell getprop ro.build.display.id
 `pmbootstrap` only runs on Linux. On a Mac it lives in a Lima virtual machine:
 
 ```bash
-limactl start --name=nura --vm-type=vz --cpus=8 --memory=8 --disk=25 --mount-writable template://debian-13
+limactl start --name=nura --vm-type=vz --cpus=8 --memory=8 --disk=40 --mount-writable template://debian-13
 ```
 
 Inside the virtual machine (`limactl shell nura`):
@@ -65,7 +69,7 @@ pmbootstrap config extra_packages nano,htop
 `ssh_keys True` copies your public SSH key from `~/.ssh/` of the virtual machine into the image. Put the public
 key of your computer there first. The tools in this repository log in with a key, without a password.
 
-Phosh is only needed for the first boot, to connect Wi-Fi on the screen. It is removed in step 7.
+Phosh is only needed for the first boot, to connect Wi-Fi on the screen. Step 7 removes it.
 
 Build and export:
 
@@ -117,81 +121,76 @@ fastboot reboot
 
 ## 6. First login
 
-The phone boots Nura with the Phosh shell. With the system kernel, networking over the USB cable does not work yet
-(our kernel from step 8 fixes it), so:
+The phone boots Nura with the Phosh shell. You only need it to connect Wi-Fi: with the system kernel, networking
+over the USB cable does not work yet (our kernel from step 9 fixes it).
 
 1. Connect Wi-Fi on the phone screen.
-2. Log in from the computer:
+2. Log in from the computer (your key is already in the image, step 3):
 
 ```bash
 ssh <login>@nothing.local
 ```
 
 3. Change the temporary password: `passwd`.
+4. Find the address of the phone and write it down: `ip -4 -br addr` (the line with `wl…`).
 
-If the name `nothing.local` is not found, use the address of the phone (on the phone: `ip -4 -br addr`) and pass
-it to the tools like this: `NAOMI_PHONE=<login>@<phone address> tools/phone …`.
-
-## 7. Remove Phosh and install the shell
-
-On the phone, over SSH, in this order.
-
-First mark the system packages as wanted on their own. In Nura, Wi-Fi, sound, Bluetooth and the modem are
-dependencies of the shell package. Without this step, removing Phosh also removes the network:
+**From here on the phone is reached by its address only.** The name `nothing.local` is announced by the Avahi
+service, and step 7 removes it with the rest. So set the address once in your terminal window on the computer.
+All `tools/…` commands read it:
 
 ```bash
-sudo apk add postmarketos-base-ui postmarketos-base-ui-networkmanager postmarketos-base-ui-wifi-wpa_supplicant \
-  postmarketos-base-ui-audio postmarketos-base-ui-audio-backend-pulseaudio postmarketos-base-ui-modemmanager \
-  postmarketos-base-ui-qt-wayland postmarketos-base-ui-qt-tweaks postmarketos-usb-moded \
-  networkmanager-cli networkmanager-wifi networkmanager-wwan networkmanager-bluetooth wpa_supplicant \
-  bluez pulseaudio-bluez iio-sensor-proxy libssc avahi chrony util-linux bash iproute2 alsa-utils \
-  wireless-regdb openssh udisks2
+export NAOMI_PHONE=<login>@<phone address>
 ```
 
-Look at what would be removed before removing anything (`-s` only shows the list):
+Set it again in every new terminal window. The address comes from your router. To keep it from changing, reserve
+it for the phone in the router settings.
+
+## 7. Our system instead of Phosh
+
+In Nura, Wi-Fi, sound, Bluetooth and the modem are dependencies of the shell package, so simply removing Phosh
+would take the network with it. One command does the cleanup instead. It leaves only our list
+(`device/base/world`) in the phone's package list: first it pins what our shell needs and installs the settings
+that used to come with the Nura bundle, and only then removes the rest — Phosh, the GNOME apps, Firefox, Flatpak,
+printing, PipeWire.
+
+First look at what it will do (this changes nothing):
 
 ```bash
-sudo apk del -s postmarketos-ui-phosh phosh-mobile-settings phosh-tour postmarketos-tweaks-setting-definitions
+tools/phone slim check
 ```
 
-Then remove Phosh:
+Then run it. It asks for the phone's sudo password and for a confirmation (`yes`):
 
 ```bash
-sudo apk del postmarketos-ui-phosh phosh-mobile-settings phosh-tour postmarketos-tweaks-setting-definitions
+tools/phone slim
 ```
 
-Packages for building the shell:
+About 1240 packages (2.2 GB) go down to about 600 (1.6 GB). It needs the network, because it downloads Qt. The
+screen goes dark after this and stays dark until step 8. That is expected. Reboot:
 
 ```bash
-sudo apk add build-base cmake samurai rsync pkgconf qt6-qtbase-dev qt6-qtbase-private-dev \
-  qt6-qtdeclarative-dev qt6-qtdeclarative-private-dev qt6-qtwayland-dev qt6-qtwayland-private-dev \
-  qt6-qtshadertools-dev qt6-qtbase-sqlite wayland-dev mesa-dev mesa-gbm mesa-egl mesa-gles \
-  libdrm-dev libinput-dev eudev-dev libcamera-dev libcamera-tools v4l-utils ffmpeg-dev qt6-qtwebengine-dev
+ssh -t $NAOMI_PHONE sudo reboot
 ```
 
-Access to the screen, touch, and sound card without root, and services that keep running after SSH closes:
+After a minute check that the phone is back: `tools/phone ssh` (leave with `exit`).
+
+What exactly is removed, what each settings file is for and how to go back is in [SYSTEM.md](SYSTEM.md)
+(Russian). The command saves the "before" list on the phone in `~/naomi-slim/`. To bring Phosh back:
+`sudo apk add postmarketos-ui-phosh`.
+
+## 8. Build and install the shell
+
+There are no compilers on the phone. The shell is built on the computer, in a "twin" of the phone: a copy of its
+system files inside the same Lima virtual machine as in step 3 ([PORT.md](PORT.md), Russian). This needs a Mac
+with an Apple chip, because the virtual machine must have the same architecture as the phone (arm64).
+
+Make the twin (it copies about 1.6 GB from the phone and installs the compilers into the copy; a few minutes):
 
 ```bash
-sudo addgroup <login> video
+tools/twin make
 ```
 
-```bash
-sudo addgroup <login> input
-```
-
-```bash
-sudo addgroup <login> audio
-```
-
-```bash
-sudo loginctl enable-linger <login>
-```
-
-```bash
-sudo reboot
-```
-
-Now on the computer, from the project folder:
+Build (about a minute the first time), install the services (asks for the phone's sudo password), start:
 
 ```bash
 tools/phone build
@@ -205,59 +204,94 @@ tools/phone install
 tools/phone run
 ```
 
-`build` copies the sources to the phone and compiles them there (a few minutes the first time). `install` asks
-for the sudo password of the phone and installs the services. `run` starts the shell. After that it starts by
-itself at every boot.
+After `run` the shell is on the screen, and it starts by itself at every boot. The usual loop after a code change
+is `tools/phone build && tools/phone run`.
 
-The tools assume the phone login is the same as your user name on the computer. If it is not, set
-`NAOMI_PHONE=<login>@nothing.local` before each command.
+**If `tools/twin make` says «ДВОЙНИК НЕ ОБНОВЛЁН» (twin not updated).** The compilers come from the Nura
+repository, and it only keeps the latest versions. If the repository moved on between building the image and this
+step, the versions no longer match. Update the phone (`ssh -t $NAOMI_PHONE sudo apk upgrade`) and run
+`tools/twin make` again.
 
-## 8. Kernel with battery charge control and cameras (optional)
+**Another computer (Linux, Intel Mac).** There is no twin, so build on the phone itself. Install the compilers on
+it once (about 1 GB):
 
-The shell works without it, but the Battery page cannot control charging and no camera starts. A ready kernel package is attached
-to the GitHub release (`linux-postmarketos-qcom-sc7280-…-r110.apk`). Put it into `images/` and run:
+```bash
+ssh -t $NAOMI_PHONE 'sudo apk add $(grep -v "^#" ~/naomi/device/base/build-world) libcamera-dev qt6-qtwebengine-dev'
+```
+
+Then run the same three commands. `tools/phone build` sees there is no twin and builds on the phone (a few
+minutes the first time). This is how the project was built until December 7, 2026.
+
+The tools print their messages in Russian.
+
+## 9. Kernel, camera and browser engine (optional)
+
+The shell works without this step, but with the system kernel there is no charge control, no cameras, no video
+recording, no sound from the speakers, no vibration, no glyphs and no network over the cable. Ready packages are
+attached to the [latest release](https://github.com/PopaSpinka/PopkaLinuxNothingPhone/releases/latest). Install
+them in this order.
+
+**Kernel.** Put `linux-postmarketos-qcom-sc7280-7.2.9-r110.apk` into `images/` and run:
 
 ```bash
 NAOMI_SUDO=<password> tools/kernel install
 ```
 
-Then reboot the phone and check:
+Reboot the phone and check with `tools/kernel status`. The version is pinned, so a system update does not replace
+the kernel. To build it yourself: `tools/kernel build` (about 17 minutes). The package is built for the Nura
+kernel 7.2.9 (on December 7, 2026 the system has `7.2.9-r3`). If Nura already has a newer kernel, build it
+yourself. Details and rules are in [KERNEL.md](KERNEL.md) (Russian).
 
-```bash
-tools/kernel status
-```
-
-To build it yourself: `tools/kernel build` (about 17 minutes, needs the virtual machine from step 3). The package
-only fits the system version it was built for. If your system is newer, build it yourself.
-
-The shell's own updater (Settings → System → Updates) updates everything except the kernel, and the kernel
-version is pinned, so a system update does not replace it.
-
-**libcamera with autofocus.** The cameras also need a patched libcamera build (autofocus, sensor data for this
-phone). Its four packages are attached to the release (`libcamera-…-r101.apk`, `libcamera-ipa`, `libcamera-dev`,
-`libcamera-tools`). Put them into `images/libcamera/`, install the kernel first and reboot, then:
+**libcamera with autofocus.** Put the four `libcamera-…-99990.8.0-r110.apk` packages into `images/libcamera/`,
+then:
 
 ```bash
 NAOMI_SUDO=<password> tools/libcamera install
-tools/phone build
-tools/phone run
 ```
 
-Check with `tools/libcamera status`. To build it yourself: `tools/libcamera build` (a few minutes). Details are in
-[CAMERA.md](CAMERA.md) (Russian). Not tested on a second phone.
+Check with `tools/libcamera status`. To build it yourself: `tools/libcamera build` (a few minutes). Details are
+in [CAMERA.md](CAMERA.md) (Russian).
 
 **Browser engine at 120 Hz.** The browser runs on the system's Qt WebEngine, but smooth scrolling needs our build
-of it (frames in step with the display, images prepared by the GPU). Two packages are attached to the release
-(`qt6-qtwebengine-…-r111.apk` and `qt6-qtwebengine-dev-…`). Put them into `images/webengine/`, then:
+of it. Put the two `qt6-qtwebengine-…-6.140.0-r111.apk` packages into `images/webengine/`, then:
 
 ```bash
 tools/webengine install
 ```
 
-It asks for the phone's sudo password and pins the version, so a system update will not replace it. Check with
-`tools/webengine status`; go back to the system's engine with `tools/webengine restore`. Building it yourself
-takes hours (`tools/webengine build`). A system update that brings a new Qt needs a rebuild. Details are in
-[WEB.md](WEB.md) and [SMOOTH.md](SMOOTH.md) (Russian). Not tested on a second phone.
+Check with `tools/webengine status`; go back to the system's engine with `tools/webengine restore`. **The package
+is built for Qt 6.12.0. On December 7, 2026 the Nura repository already has Qt 6.12.1, and the package is not
+tested with it.** If the browser does not open after the install, run `tools/webengine restore` and either stay
+on the system's engine or build it yourself (`tools/webengine build`, hours). Details are in [WEB.md](WEB.md) and
+[SMOOTH.md](SMOOTH.md) (Russian).
+
+**After libcamera and the engine, remake the twin and rebuild.** Only the runtime parts go to the phone; the twin
+takes the headers for building from `images/`:
+
+```bash
+tools/twin make
+```
+
+```bash
+tools/phone build && tools/phone run
+```
+
+## 10. After that: updates and advice
+
+- **Update the system from the shell:** Settings → System → Updates. It updates everything except the kernel and
+  makes a copy to go back to before installing.
+- **After every system update run `tools/twin make` within the hour**, then `tools/phone build` and
+  `tools/phone run`. The shell uses internal parts of Qt: built for one Qt version, it does not start on another.
+  If you installed our browser engine, a new Qt means rebuilding it (`tools/webengine build`).
+- **Do not install or update the kernel, libcamera or the engine with `apk`.** Use only `tools/kernel`,
+  `tools/libcamera`, `tools/webengine`. Their versions are pinned in `/etc/apk/world`.
+- **Charge from a wall charger.** From a computer port (0.4 A) the phone discharges with the screen on. The
+  charging rules are in [BATTERY.md](BATTERY.md) (Russian).
+- **Backup way in if Wi-Fi is gone** (with our kernel only): plug in the cable, wait a few seconds, then
+  `ssh <login>@172.16.42.1`.
+- **No calls or SMS yet.** The Nura apps for them are removed and mine are not written yet. What works is in
+  the README.
+- **Keep `images/boot.img` and `images/nothing-spacewar.img`.** With them step 5 takes two minutes to repeat.
 
 ## Pitfalls
 
@@ -266,12 +300,23 @@ takes hours (`tools/webengine build`). A system update that brings a new Qt need
 - **The "The boot loader is unlocked…" screen is not the bootloader.** It is a warning at every boot and it
   goes away by itself. To get into `FASTBOOT MODE`: reboot and hold "volume down" right away.
 - **A kernel can be booted once without flashing:** `fastboot boot <image>`. It lasts until the next reboot.
-- **Disk:** the virtual machine and images take about 15 GB.
+- **After step 7 the name `nothing.local` is not found.** Use the address (`NAOMI_PHONE`, step 6).
+- **After flashing the system again** repeat steps 6–9. The kernel, libcamera and engine packages stay in `images/`.
+- **Disk:** the virtual machine with the twin and the images take about 20 GB.
 
 ## What is tested
 
-Steps 1–5 and 8 are written down from the real install. Steps 6–7 are the same actions I did, but I have not
-run the whole chain from zero on a second phone.
+- Steps 1–5 are written down from the real install on December 1–2, 2026.
+- Step 7 was done on my phone in parts (Phosh on December 1, the rest on December 7). As the single command
+  `tools/phone slim` it was run on December 7, 2026 in a virtual machine, on a copy of the original Nura image
+  with Phosh. The result was the same set of packages as on my phone (603, the names match). Not tested on a
+  second phone.
+- Step 8: on my phone the shell has been built in the twin since December 7, 2026. Making a twin for a fresh
+  system (compilers from the repository) was checked in the same virtual machine: the shell built from scratch in
+  50 seconds with Qt 6.12.1 and the system's libcamera and engine. I could not run that build on a phone: I have
+  no second phone.
+- Step 9: all three packages are on my phone. A trial install on a copy of today's system showed that the
+  dependencies resolve. The engine was not tested with Qt 6.12.1.
 
 ## Going back to Android
 

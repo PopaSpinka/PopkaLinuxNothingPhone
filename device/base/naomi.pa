@@ -1,0 +1,4 @@
+# Приглушать музыку на время звуков событий.
+# В Nura — /etc/pulse/default.pa.d/postmarketos.pa; ставится, только если того файла нет. Второй модуль оттуда,
+# module-switch-on-connect, не переносим: naomid его всё равно выгружает (куда звук, решает служба — audio.cpp).
+load-module module-role-ducking trigger_roles=event,a11y ducking_roles=no_role,music,video,game global=true

@@ -47,6 +47,9 @@ all on Linux, all connected, all driven by my own agent.**
 | [Networking over the USB cable](docs/HARDWARE.md#сеть-по-кабелю): SSH and about 300 Mbit/s to the computer, survives reboots and replugging. Needs the `r109` kernel | |
 | Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
 | System updates from the shell, with rollback | |
+| Home screen: a big dot-matrix clock and the weather (now, feels like, the next six hours) | |
+| [PopkaWatch watches](docs/WATCH.md) over Bluetooth LE: the phone sends the time and the weather, shows the watch's battery, pairs and unpairs | |
+| **A system of its own size**: about 600 packages instead of Nura's 1240 — no Phosh, no GNOME apps, no compilers on the phone. One command does it ([Install](docs/INSTALL.en.md), step 7) | |
 | **Desktop-computer mode for the battery**: the phone lives on the cable and holds 45–55 % so the battery does not wear out. Done with my own patched kernel | |
 
 Details, honestly marked as "tested" and "not tested": [docs/STATUS.md](docs/STATUS.md) and
@@ -81,7 +84,14 @@ Short version. The full step-by-step guide is in [docs/INSTALL.en.md](docs/INSTA
 1. Update the phone to Nothing OS 3.2 and unlock the bootloader. **This erases the phone.**
 2. Build the Nura image for `nothing-spacewar` with `pmbootstrap` and flash it with `fastboot`.
 3. Connect the phone to Wi-Fi and log in over SSH.
-4. From this repository on your computer:
+4. From this repository on your computer. `slim` removes Phosh and the Nura apps and leaves only what the shell
+   needs (about 600 packages instead of 1240); `twin make` prepares the build environment on the computer:
+   ```bash
+   tools/phone slim
+   ```
+   ```bash
+   tools/twin make
+   ```
    ```bash
    tools/phone build
    ```
@@ -91,8 +101,9 @@ Short version. The full step-by-step guide is in [docs/INSTALL.en.md](docs/INSTA
    ```bash
    tools/phone run
    ```
-5. Optional, for battery charge control: install the patched kernel from the
-   [latest release](https://github.com/PopaSpinka/PopkaLinuxNothingPhone/releases/latest) with `tools/kernel install`.
+5. Optional, for charge control, cameras, sound, vibration and glyphs: install the patched kernel from the
+   [latest release](https://github.com/PopaSpinka/PopkaLinuxNothingPhone/releases/latest) with `tools/kernel install`,
+   then libcamera and the browser engine from the same release.
 
 I did all of this from a Mac. The docs describe exactly what I did, including what went wrong.
 

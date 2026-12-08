@@ -1,4 +1,4 @@
-// «Настройки» → Браузер: блокировка рекламы и слежки (naomiWeb — shell/app/web_settings.h, docs/WEB.md).
+// «Настройки» → «Система» → Браузер: блокировка рекламы и слежки (naomiWeb — shell/app/web_settings.h, docs/WEB.md).
 // Выключатель действует на открытый браузер сразу, но уже загруженную страницу надо обновить.
 import QtQuick
 import Naomi.Ui

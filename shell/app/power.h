@@ -41,6 +41,8 @@ class Power : public QObject
     Q_PROPERTY(bool displayOn READ displayOn NOTIFY displayOnChanged)   // включён (не AOD и не выключен)
     Q_PROPERTY(bool dozing READ dozing NOTIFY dozingChanged)            // AOD на экране или переход к нему
     Q_PROPERTY(qreal aodAmount READ aodAmount NOTIFY aodAmountChanged)  // 0 — экран, 1 — AOD; между — переход
+    // гашение и включение (без AOD): чёрный поверх всего, 0 — нет, 1 — весь экран чёрный (ShellView)
+    Q_PROPERTY(qreal blackout READ blackout NOTIFY blackoutChanged)
     Q_PROPERTY(bool aod READ aod WRITE setAod NOTIFY aodChanged)        // настройка: гасить в AOD
     Q_PROPERTY(bool aodDeep READ aodDeep WRITE setAodDeep NOTIFY aodDeepChanged)   // настройка: вторая ступень
     Q_PROPERTY(bool watchMotion READ watchMotion NOTIFY watchMotionChanged)        // нужен датчик движения
@@ -67,6 +69,7 @@ public:
     bool displayOn() const { return m_screen == Screen::On; }   // включён для работы (и по пути в AOD)
     bool dozing() const { return m_screen == Screen::Aod || m_toAod; }
     qreal aodAmount() const { return m_aodAmount; }
+    qreal blackout() const { return m_blackout; }
     bool aod() const { return m_aod; }
     void setAod(bool on);
     bool aodDeep() const { return m_aodDeep; }
@@ -98,6 +101,7 @@ signals:
     void displayOnChanged();
     void dozingChanged();
     void aodAmountChanged();
+    void blackoutChanged();
     void aodChanged();
     void aodDeepChanged();
     void deepChanged();
@@ -118,9 +122,15 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    bool awake() const { return m_screen == Screen::On && !m_toAod; }
+    bool awake() const { return m_screen == Screen::On && !m_toAod && !m_toOff; }
     void animateAod(qreal target, int fullMs);
     void aodFrame();
+    qreal framePeriod() const;              // мс кадра панели
+    void goDark(int fullMs);                // погасить совсем: сначала чёрный (за fullMs), его кадр — на панель, потом выключить
+    void fadeTo(qreal target, int fullMs);  // ход чёрного (blackout) к target
+    void fadeFrame();
+    void setBlackout(qreal value);
+    void finishOff();
     void setAodAmount(qreal amount);
     void userActivity();
     void writeBacklight();
@@ -149,6 +159,20 @@ private:
     int m_deepSec = 20 * 60;                // сколько секунд AOD без движения до малого питания
     QTimer m_deepTimer;
     qreal m_aodAmount = 0;
+    // Гашение и включение (docs/SHELL.md, «Гашение экрана»): чёрный поверх всего. Панель выключается только после
+    // того, как на неё ушёл кадр с чёрным, — иначе она держит последний кадр (открытую программу) и показывает его
+    // при включении, пока не придёт новый (так было до 7 декабря 2026)
+    qreal m_blackout = 0;
+    bool m_toOff = false;                   // гаснем: ход к чёрному, потом выключить
+    bool m_fadeRunning = false;
+    qreal m_fadeFrom = 0, m_fadeTo = 0;
+    int m_fadeMs = 1;
+    int m_fadeWarmup = 0;
+    qreal m_fadeT = 0;
+    QElapsedTimer m_fadeClock;
+    int m_offSwaps = 0;                     // сколько ещё выведенных кадров ждать до выключения панели
+    QEasingCurve m_fadeOut{QEasingCurve::InCubic};    // гаснет: держится, потом быстро в чёрный
+    QEasingCurve m_fadeIn{QEasingCurve::OutCubic};    // включается: быстро появляется, мягко садится
     QPointer<QQuickWindow> m_window;        // ход перехода — по его кадрам
     QEasingCurve m_aodCurve{QEasingCurve::BezierSpline};
     bool m_aodRunning = false;

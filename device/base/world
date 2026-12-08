@@ -1,0 +1,83 @@
+# Весь список пакетов нашей системы: что должно быть записано в /etc/apk/world. Всё остальное, что записано там
+# после установки Nura (Phosh, программы GNOME, связка postmarketos-base-ui), device/base/slim.sh удаляет
+# (docs/SYSTEM.md, docs/INSTALL.md). По пакету в строке.
+# Ядро, libcamera, libcamera-tools и qt6-qtwebengine здесь не записаны: их версии закрепляются
+# (tools/kernel, tools/libcamera, tools/webengine), и slim.sh их не трогает.
+# Основа Nura и устройства
+alpine-baselayout
+apk-tools
+busybox
+musl-utils
+device-nothing-spacewar
+postmarketos-base
+postmarketos-base-nofde
+postmarketos-base-systemd
+postmarketos-mkinitfs
+postmarketos-usb-moded
+sudo-rs
+# Вход в систему и пользователи
+systemd-logind
+# Звук
+pulseaudio
+pulseaudio-alsa
+pulseaudio-utils
+pulseaudio-bluez
+alsa-plugins-pulse
+alsa-utils
+# Сеть, Bluetooth, модем
+networkmanager-cli
+networkmanager-wifi
+networkmanager-wwan
+networkmanager-bluetooth
+wpa_supplicant
+wireless-regdb
+bluez
+modemmanager
+iproute2
+openssh
+# Сетевой экран
+nftables
+postmarketos-base-nftables
+postmarketos-config-nftables-networkmanager
+# Маршруты мобильной сети, раздача интернета
+routewrangler
+dnsmasq
+# Датчики и батарея
+iio-sensor-proxy
+libssc
+upower
+# Заставка при загрузке (и состав начального загрузочного образа — не меняем)
+postmarketos-bootsplash
+# Экран: Mesa
+mesa-egl
+mesa-gbm
+mesa-gles
+# Qt, которым оболочка пользуется при работе (компиляторов и заголовков на телефоне нет — сборка на компьютере)
+qt6-qtbase
+qt6-qtbase-sqlite
+qt6-qtbase-wayland
+qt6-qtdeclarative
+qt6-qtwayland
+qt6-qtsvg
+qt6-qtwebchannel
+# Шрифты
+font-droid
+font-droid-nonlatin
+font-inter
+font-twemoji
+# Полные данные о языках для Qt и движка браузера (без них — только английские)
+icu-data-full
+# Видео и звук в программах
+gst-libav
+gst-plugins-bad
+gst-plugins-good
+gst-plugins-rs-dav1d
+# Утилиты: копирование сборки (rsync), замеры и диагностика
+rsync
+bash
+util-linux
+v4l-utils
+wayland-utils
+perf
+htop
+nano

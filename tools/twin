@@ -1,0 +1,101 @@
+#!/bin/bash
+# «Двойник» телефона в виртуалке Lima «nura»: копия системных файлов телефона плюс компиляторы. В нём оболочка
+# собирается вместо самого телефона (docs/PORT.md, «Сборка на Mac»). Пакеты телефона в двойнике — тех же версий,
+# иначе собранное на телефоне не запустится.
+#   tools/twin make     — пересоздать двойника: скопировать /usr и /etc с телефона (≈ 2–5 ГБ, минуты) и доставить
+#                         компиляторы (device/base/build-world), если их на телефоне нет
+#   tools/twin status   — проверить, что каждый пакет телефона есть в двойнике той же версии
+#   tools/twin build    — собрать shell/ в двойнике; готовое — в build/phone/ проекта
+#   tools/twin run 'команда' — выполнить команду внутри двойника: исходники в /naomi/src, сборка в /naomi/build
+# После обновления системы на телефоне — tools/twin make в тот же час (пока в репозитории те же версии), потом сборка.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+PROJECT="$PWD"
+ROOT=/opt/naomi-twin/root
+vm() { limactl shell nura -- bash -lc "$1"; }
+# список «пакет-версия» из базы apk
+LIST='awk -F: "/^P:/{p=\$2} /^V:/{print p\"-\"\$2}"'
+
+# inside КОРЕНЬ 'команда' — выполнить в корне двойника. /naomi/src — shell/ проекта (только чтение),
+# /naomi/build — build/phone/, /naomi/images — images/ (наши пакеты). Точки подключения живут в отдельном
+# пространстве имён (unshare -m): после команды ничего не остаётся подключённым.
+inside() {
+    local root=$1
+    mkdir -p build/phone images
+    vm "sudo unshare -m sh -c '
+        set -e
+        R=$root
+        mkdir -p \$R/naomi/src \$R/naomi/build \$R/naomi/images \$R/proc \$R/dev \$R/tmp \$R/run \$R/var/cache/apk
+        mount -t proc proc \$R/proc
+        mount --rbind /dev \$R/dev
+        mount -t tmpfs tmpfs \$R/tmp
+        mount -t tmpfs tmpfs \$R/run
+        mkdir -p /opt/naomi-twin/apk-cache && mount --bind /opt/naomi-twin/apk-cache \$R/var/cache/apk
+        mkdir -p \$R/run/systemd/resolve && cp /etc/resolv.conf \$R/run/systemd/resolve/stub-resolv.conf
+        mount --bind -o ro \"$PROJECT/shell\" \$R/naomi/src
+        mount --bind \"$PROJECT/build/phone\" \$R/naomi/build
+        mount --bind -o ro \"$PROJECT/images\" \$R/naomi/images
+        exec chroot \$R /usr/bin/env -i PATH=/usr/sbin:/usr/bin HOME=/root LANG=C.UTF-8 sh -c \"\$1\"
+    ' sh $(printf '%q' "$2")"
+}
+
+# missing КОРЕНЬ — пакеты телефона, которых в корне нет или они другой версии (пусто — всё совпало)
+missing() {
+    comm -23 <("${SSH[@]}" "$LIST /usr/lib/apk/db/installed | sort") <(vm "$LIST $1/usr/lib/apk/db/installed | sort")
+}
+
+case "${1:-}" in
+make)
+    # копия собирается в стороне и подменяет прежнюю, только если получилась годной: прежний двойник цел до конца
+    vm "sudo rm -rf $ROOT.new && sudo mkdir -p $ROOT.new"
+    # нечитаемые без root файлы (пароли, ключи) tar пропускает с ошибкой — это не провал копии
+    "${SSH[@]}" 'printf "usr/lib/firmware\nusr/lib/modules\n" > /tmp/twin-x; cd / && tar -cf - -X /tmp/twin-x usr etc 2>/dev/null || true' \
+        | limactl shell nura -- sudo tar -C "$ROOT.new" -xpf - --numeric-owner
+    vm "cd $ROOT.new && sudo ln -sfn usr/bin bin && sudo ln -sfn usr/lib lib && sudo ln -sfn usr/bin sbin && test -f usr/lib/apk/db/installed"
+    if ! vm "test -x $ROOT.new/usr/bin/cmake && test -f $ROOT.new/usr/lib/cmake/Qt6/Qt6Config.cmake"; then
+        echo "компиляторов на телефоне нет — ставлю в двойника (device/base/build-world)"
+        ver() { vm "$LIST $ROOT.new/usr/lib/apk/db/installed | grep -E '^$1-[0-9]' | sed 's/^$1-//'"; }
+        # наши сборки (выпуск пакета 100 и больше) берутся из images/, пакеты системы — из репозитория
+        dev() { # dev ПАКЕТ ПАПКА — что ставить как ПАКЕТ-dev
+            local v; v=$(ver "$1")
+            case "$v" in
+            *-r1[0-9][0-9]) [ -f "images/$2/$1-dev-$v.apk" ] || { echo "нет images/$2/$1-dev-$v.apk — собрать: tools/$2 build" >&2; exit 1; }
+                            echo "/naomi/images/$2/$1-dev-$v.apk" ;;
+            *) echo "$1-dev" ;;
+            esac
+        }
+        cam=$(dev libcamera libcamera); web=$(dev qt6-qtwebengine webengine)
+        inside "$ROOT.new" "apk add --no-interactive --allow-untrusted $(grep -v '^#' device/base/build-world | tr '\n' ' ') $cam $web 2>&1 | tail -3"
+    fi
+    m=$(missing "$ROOT.new")
+    if [ -n "$m" ]; then
+        echo "ДВОЙНИК НЕ ОБНОВЛЁН: после установки компиляторов версии разошлись с телефоном (в репозитории уже новее):" >&2
+        echo "$m" | head -20 >&2
+        echo "Обновить систему на телефоне и повторить; прежний двойник оставлен как был." >&2
+        exit 1
+    fi
+    vm "sudo rm -rf $ROOT.old && { [ ! -d $ROOT ] || sudo mv $ROOT $ROOT.old; } && sudo mv $ROOT.new $ROOT && sudo rm -rf $ROOT.old && sudo du -sh $ROOT"
+    "$0" status
+    ;;
+status)
+    m=$(missing "$ROOT")
+    [ -z "$m" ] && echo "двойник годен: все пакеты телефона в нём тех же версий" \
+        || { echo "ДВОЙНИК ОТСТАЛ — tools/twin make. Расходятся:"; echo "$m" | head -20; exit 1; }
+    ;;
+exists)
+    # есть ли двойник (для tools/phone build: нет — сборка идёт на телефоне)
+    command -v limactl >/dev/null 2>&1 && limactl shell nura -- test -f "$ROOT/usr/lib/apk/db/installed" 2>/dev/null
+    ;;
+build)
+    inside "$ROOT" '[ -f /naomi/build/build.ninja ] || cmake -S /naomi/src -B /naomi/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null; ninja -C /naomi/build'
+    ;;
+run)
+    inside "$ROOT" "${2:?команда}"
+    ;;
+*)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac

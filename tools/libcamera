@@ -15,8 +15,9 @@ cd "$(dirname "$0")/.."
 
 PKG=libcamera
 OURS=10     # 0110 дополнена: привод основной доползает — повторная проба (creepFrames) — r110
-PARTS="libcamera libcamera-ipa libcamera-dev libcamera-tools"    # что стоит на телефоне
-PINNED="libcamera libcamera-dev libcamera-tools"                 # что записано в /etc/apk/world
+# libcamera-dev на телефон не ставится: компиляторов там нет, его берёт из images/ двойник (tools/twin make)
+PARTS="libcamera libcamera-ipa libcamera-tools"    # что стоит на телефоне
+PINNED="libcamera libcamera-tools"                 # что записано в /etc/apk/world
 PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
 PROJECT="$PWD"
@@ -72,15 +73,15 @@ install)
         for p in $PINNED; do echo \"\$p=$ver\" >> /etc/apk/world; done
         rm -rf /tmp/naomi-libcamera
         echo \"закреплено: \$(grep -E \"^libcamera\" /etc/apk/world | tr \"\\n\" \" \")\"'"
-    echo "поставлено $ver. Оболочку перезапустить: tools/phone run; потом — tools/libcamera status"
+    echo "поставлено $ver. Дальше: tools/twin make, tools/phone build, tools/phone run; потом — tools/libcamera status"
     ;;
 restore)
     : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
     printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
         set -e
         sed -i \"/^libcamera=/d; s/^\\(libcamera-[a-z]*\\)=.*/\\1/\" /etc/apk/world
-        apk add --no-cache libcamera-dev libcamera-tools 2>&1 | tail -3
-        apk upgrade --available libcamera libcamera-ipa libcamera-dev libcamera-tools 2>&1 | tail -5
+        apk add --no-cache libcamera-tools 2>&1 | tail -3
+        apk upgrade --available libcamera libcamera-ipa libcamera-tools 2>&1 | tail -5
         apk info -e -v libcamera'"
     ;;
 sweep)

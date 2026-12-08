@@ -9,6 +9,7 @@
 // со второй ступенью AOD — движение (свет в AOD стоит, так что сигналы — только когда телефон сдвинули).
 #pragma once
 
+#include <QDBusConnection>
 #include <QDBusMessage>
 #include <QJSValue>
 #include <QQmlPropertyMap>
@@ -21,6 +22,9 @@ class BusMirror : public QQmlPropertyMap
 public:
     BusMirror(const QString &name, const QVariantMap &defaults, const QStringList &signalNames,
               QObject *parent);
+    // объект другой службы: service, path, iface; session — шина пользователя (naomi-watchd), иначе системная
+    BusMirror(const QString &service, const QString &path, const QString &iface, bool session,
+              const QVariantMap &defaults, QObject *parent);
 
     // вызвать метод объекта; done(результат) — когда служба ответит (при ошибке не зовётся)
     Q_INVOKABLE void call(const QString &method, const QVariantList &args = {}, const QJSValue &done = {});
@@ -39,8 +43,10 @@ private slots:
 
 private:
     void apply(const QVariantMap &values);
+    QDBusConnection conn() const;
 
-    QString m_path, m_iface;
+    QString m_service, m_path, m_iface;
+    bool m_session = false;
     QStringList m_signals;
     QQmlEngine *m_engine = nullptr;
     bool m_listening = false;
@@ -63,6 +69,8 @@ class PhoneClient : public QObject
     Q_PROPERTY(QObject *system READ system CONSTANT)   // телефон целиком: call("Reboot"), call("PowerOff")
     // обновление системы без ядра (docs/UPDATE.md): count, state, packages, call("Check"), call("Install")
     Q_PROPERTY(QObject *update READ update CONSTANT)
+    // часы PopkaWatch (служба naomi-watchd, docs/WATCH.md): state, name, percent, log…, call("Search"), call("Pair", [адрес])
+    Q_PROPERTY(QObject *watch READ watch CONSTANT)
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)   // naomid работает
 
 public:
@@ -79,6 +87,7 @@ public:
     QObject *sensors() const { return m_sensors; }
     QObject *system() const { return m_system; }
     QObject *update() const { return m_update; }
+    QObject *watch() const { return m_watch; }
     bool available() const { return m_available; }
 
     void setEngine(QQmlEngine *engine);
@@ -88,9 +97,9 @@ signals:
     void availableChanged();
 
 private:
-    QList<BusMirror *> mirrors() const { return {m_battery, m_charge, m_glyph, m_wifi, m_cable, m_cell, m_audio, m_bluetooth, m_sensors, m_update}; }
+    QList<BusMirror *> mirrors() const { return {m_battery, m_charge, m_glyph, m_wifi, m_cable, m_cell, m_audio, m_bluetooth, m_sensors, m_update, m_watch}; }
 
-    BusMirror *m_battery, *m_charge, *m_glyph, *m_wifi, *m_cable, *m_cell, *m_audio, *m_bluetooth, *m_sensors, *m_update;
+    BusMirror *m_battery, *m_charge, *m_glyph, *m_wifi, *m_cable, *m_cell, *m_audio, *m_bluetooth, *m_sensors, *m_update, *m_watch;
     BusMirror *m_system;   // свойств нет — только вызовы: не слушает
     bool m_available = false;
 };

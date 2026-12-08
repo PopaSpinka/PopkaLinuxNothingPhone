@@ -12,12 +12,20 @@ Item {
     property string back: Lang.t("настройки", "settings")
     signal backRequested()
     default property alias content: body.data
+    // длинная страница открывается долистанной до низа: нажимаемое — под пальцем, справка — выше («Система»)
+    // Высота досчитывается уже после показа (сведения приходят замером), поэтому низ держится, пока палец не тронул.
+    property bool fromBottom: false
+    property bool stuck: false
+    onVisibleChanged: if (visible && fromBottom) { stuck = true; sc.contentY = sc.maxY }
 
     Rectangle { anchors.fill: parent; color: Theme.canvas }
     Scroll {
         id: sc
         anchors.fill: parent
         anchors.topMargin: Theme.statusBarHeight
+        onMaxYChanged: if (page.stuck) contentY = maxY
+        onMovementStarted: page.stuck = false
+        clip: true   // длинная страница («Система», 7 декабря 2026): прокрученное не залезает под строку состояния
         contentHeight: Math.max(height, body.y + body.height + 40)
         SetHead {
             id: head

@@ -1,16 +1,18 @@
 // «Настройки». Вид выбран владельцем из десяти макетов 1 декабря 2026 (docs/mockups/settings-mockups.html,
 // docs/SETTINGS.md): сверху панель «для вида» (тема «Витрина» — спина телефона со сносками, тема «Кольца» — три
-// кольца), снизу, под большим пальцем, — девять разделов. Тему и цвет акцента выбирают в разделе «Темы» (Theme.look).
+// кольца), снизу, под большим пальцем, — восемь разделов. Тему и цвет акцента выбирают в разделе «Темы» (Theme.look).
 //
-// Три уровня: главная → раздел (section: net, display, sound, themes, desk, browser, battery, system, about) → экран внутри
-// «Сети» (sub: wifi, bluetooth) или «Батареи» (sub: protect, health, limits), «Тем» (sub: wall — подгонка обоев). Переходы вбок — Naomi.Ui Axis: secAx между главной и разделом, subAx между «Сетью»
+// Три уровня: главная → раздел (section: net, display, glyph, sound, themes, battery, watch, system) → экран внутри
+// «Сети» (sub: wifi, bluetooth) или «Батареи» (sub: protect, health, limits), «Тем» (sub: wall — подгонка обоев),
+// «Системы» (sub: desk, browser, update, lang, weather). «Рабочий стол» и «Браузер» были разделами главной, «О телефоне» —
+// отдельным разделом; 7 декабря 2026 по просьбе владельца первые два ушли в «Систему», третий слился с ней. Переходы вбок — Naomi.Ui Axis: secAx между главной и разделом, subAx между «Сетью»
 // и её экраном. «Назад» (back()) — лист Wi-Fi/Bluetooth, потом экран, потом раздел, потом выход из «Настроек»
 // (это решает оболочка). Жест «назад» оболочки ведёт закрытие пальцем: backKind() / backBegin / backMove / backEnd.
-// Из шторки приходят старые имена: openSection("wifi" | "bluetooth" | "screens").
+// Из шторки приходят старые имена: openSection("wifi" | "bluetooth" | "screens"); "desk", "browser", "about" тоже понимаются.
 //
 // Данные: органы — naomiPhone (служба naomid), naomiPower, naomiDisplay; справка — naomiSystem (system_stats.h),
 // страница просит замер раз в 5 с, и только когда всё стоит и на экране то, что его показывает (главная, «Экран», «Батарея»,
-// «Система», «О телефоне»). Опрос в начале перехода стоил пропущенных кадров (docs/SMOOTH.md).
+// «Система»). Опрос в начале перехода стоил пропущенных кадров (docs/SMOOTH.md).
 // Страница живёт всё время (ShellView, settingsLoader): закрыли — спрятана; открыли с главного экрана — с главной
 // страницы (ShellView.openApp сбрасывает раздел).
 // Все разделы созданы заранее и только показываются: при открытии ничего не собирается.
@@ -46,11 +48,12 @@ Item {
     }
     // открыть раздел (из шторки): на экране — переходом, спрятанной — сразу (её саму откроет переход оболочки)
     function openSection(s, animated) {
-        const deep = s === "wifi" || s === "bluetooth"
+        const net = s === "wifi" || s === "bluetooth"
+        const sys = s === "screens" || s === "desk" || s === "browser"
         instant = true
-        sub = deep ? s : ""
+        sub = net ? s : sys ? (s === "screens" ? "desk" : s) : ""
         instant = !animated
-        section = deep ? "net" : s === "screens" ? "desk" : s
+        section = net ? "net" : sys || s === "about" ? "system" : s
         instant = false
     }
 
@@ -90,7 +93,7 @@ Item {
         interval: 5000
         repeat: true
         running: root.still && secAx.atRest && subAx.atRest && root.sub === "" && root.visible && naomiPower.displayOn
-                 && ["", "display", "battery", "system", "about"].includes(root.section)
+                 && ["", "display", "battery", "system"].includes(root.section)
         onTriggered: naomiSystem.refresh()   // замер — в фоне, ответ — onSampled ниже
     }
     Connections {
@@ -111,13 +114,10 @@ Item {
         { id: "glyph", icon: "flare", title: Lang.t("Глифы", "Glyphs") },
         { id: "sound", icon: "volume_up", title: Lang.t("Звук", "Sound") },
         { id: "themes", icon: "contrast", title: Lang.t("Темы", "Themes") },
-        { id: "desk", icon: "desktop_windows", title: Lang.t("Рабочий стол", "Desktop") },
-        { id: "browser", icon: "language", title: Lang.t("Браузер", "Browser") },
         { id: "battery", icon: "battery_5_bar", title: Lang.t("Батарея", "Battery") },
-        { id: "system", icon: "memory", title: Lang.t("Система", "System") },
-        { id: "about", icon: "smartphone", title: Lang.t("О телефоне", "About phone") }
+        { id: "watch", icon: "watch", title: Lang.t("Часы", "Watch") },
+        { id: "system", icon: "smartphone", title: Lang.t("Система", "System") }
     ]
-    readonly property var deskLive: naomiStream.screens.filter(s => s.state === "desk")
     // ширина картинки в пикселях: у своего драйвера экрана — его, иначе — панели из замера
     readonly property int screenPixels: naomiDisplay.renderSize.width > 0 ? naomiDisplay.renderSize.width : sys.screen.width
     readonly property int memPercent: sys.memTotal > 0 ? Math.round(100 * sys.memUsed / sys.memTotal) : 0
@@ -128,9 +128,9 @@ Item {
         case "glyph": return naomiPhone.available && naomiPhone.glyph.available ? Lang.t("ручное управление", "manual control") : Lang.t("нужна правка ядра", "kernel patch needed")
         case "sound": return naomiPhone.audio.muted ? Lang.t("без звука", "muted") : naomiPhone.audio.volume + "%"
         case "themes": return (rings ? Lang.t("кольца", "rings") : Lang.t("витрина", "showcase")) + (naomiWallpaper.current.toString() !== "" ? Lang.t(" · обои", " · wallpaper") : "")
-        case "desk": return !naomiStream.enabled ? Lang.t("выкл", "off") : deskLive.length ? Lang.t("экранов: ", "screens: ") + deskLive.length : Lang.t("ждёт экран", "waiting for a screen")
-        case "browser": return naomiWeb.shield ? Lang.t("без рекламы", "ads blocked") : Lang.t("с рекламой", "ads shown")
         case "battery": return sys.battery.present ? sys.battery.percent + "%" : "…"
+        case "watch": return naomiPhone.watch.address === "" ? Lang.t("не привязаны", "not paired")
+                           : naomiPhone.watch.percent >= 0 ? naomiPhone.watch.percent + "%" : Lang.t("ждёт визита", "waiting")
         case "system": return naomiPhone.update.state === "reboot" ? Lang.t("перезагрузка", "reboot")
                             : naomiPhone.update.count > 0 ? Lang.t("обновлений: ", "updates: ") + naomiPhone.update.count
                             : sys.memTotal > 0 ? Lang.t("память ", "memory ") + memPercent + "%" : "…"
@@ -139,9 +139,9 @@ Item {
     }
     function catLit(id) {
         return id === "net" ? naomiPhone.wifi.state === "connected"
-             : id === "desk" ? naomiStream.enabled && deskLive.length > 0
              : id === "system" ? naomiPhone.update.state === "reboot" || naomiPhone.update.count > 0
              : id === "battery" ? sys.battery.present && sys.battery.status === "charging"
+             : id === "watch" ? naomiPhone.watch.state === "exchanging" || naomiPhone.watch.charging
              : false
     }
 
@@ -155,6 +155,7 @@ Item {
         x: secAx.oldDelta
         opacity: secAx.oldAlpha
         visible: secAx.oldAlpha > 0
+        clip: true   // если разделы не помещаются, прокрученное не уходит под строку состояния
         contentHeight: Math.max(height, mainLoader.y + mainLoader.height + 28)
         // название — на той же высоте, что у разделов и галереи (Theme.headTop; просьба владельца 2 декабря 2026)
         SetHead {
@@ -232,7 +233,7 @@ Item {
                         id: card
                         y: 10
                         width: parent.width
-                        height: 3 * 56 + 4
+                        height: Math.min(3, root.cats.length - grp.index * 3) * 56 + 4   // последняя может быть неполной (8 разделов)
                         radius: 24
                         color: Theme.surface
                         Column {
@@ -286,14 +287,6 @@ Item {
             onBackRequested: root.back()
             onWallRequested: (file) => { wallPage.file = file; root.sub = "wall" }
         }
-        ScreensPage {
-            anchors.fill: parent
-            visible: root.shown === "desk"
-            active: root.open && root.section === "desk"
-            inUse: root.shown === "desk"
-            onBackRequested: root.back()
-        }
-        SetBrowserPage { anchors.fill: parent; visible: root.shown === "browser"; onBackRequested: root.back() }
         SetBatteryPage {
             anchors.fill: parent
             visible: root.shown === "battery"
@@ -303,6 +296,7 @@ Item {
             onHealthRequested: root.sub = "health"
             onLimitsRequested: root.sub = "limits"
         }
+        SetWatchPage { anchors.fill: parent; visible: root.shown === "watch"; onBackRequested: root.back() }
         SetSystemPage {
             anchors.fill: parent
             visible: root.shown === "system"
@@ -311,9 +305,11 @@ Item {
             onHudToggled: root.hudToggled()
             onUpdateRequested: root.sub = "update"
             onLangRequested: root.sub = "lang"
+            onWeatherRequested: root.sub = "weather"
+            onDeskRequested: root.sub = "desk"
+            onBrowserRequested: root.sub = "browser"
             onBackRequested: root.back()
         }
-        SetAboutPage { anchors.fill: parent; visible: root.shown === "about"; sys: root.sys; onBackRequested: root.back() }
     }
 
     WifiPage {
@@ -371,12 +367,40 @@ Item {
         active: root.open && root.sub === "wall"
         onBackRequested: root.back()
     }
+    // экраны внутри «Системы»: рабочий стол на внешних экранах, браузер
+    ScreensPage {
+        width: parent.width; height: parent.height
+        x: subAx.newDelta
+        opacity: subAx.newAlpha
+        visible: subAx.newAlpha > 0 && root.shownSub === "desk"
+        back: Lang.t("система", "system")
+        active: root.open && root.sub === "desk"
+        inUse: root.shownSub === "desk"
+        onBackRequested: root.back()
+    }
+    SetBrowserPage {
+        width: parent.width; height: parent.height
+        x: subAx.newDelta
+        opacity: subAx.newAlpha
+        visible: subAx.newAlpha > 0 && root.shownSub === "browser"
+        back: Lang.t("система", "system")
+        onBackRequested: root.back()
+    }
     // экран внутри «Системы»: язык оболочки
     SetLangPage {
         width: parent.width; height: parent.height
         x: subAx.newDelta
         opacity: subAx.newAlpha
         visible: subAx.newAlpha > 0 && root.shownSub === "lang"
+        onBackRequested: root.back()
+    }
+    // экран внутри «Системы»: место погоды для главного экрана
+    SetWeatherPage {
+        width: parent.width; height: parent.height
+        x: subAx.newDelta
+        opacity: subAx.newAlpha
+        visible: subAx.newAlpha > 0 && root.shownSub === "weather"
+        keyboardHeight: root.keyboardHeight
         onBackRequested: root.back()
     }
     // экраны внутри «Системы»: обновления, их список и известия

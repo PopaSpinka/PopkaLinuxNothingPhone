@@ -1,0 +1,13 @@
+# Связь с часами PopkaWatch по Bluetooth LE (docs/WATCH.md). Служба пользователя: ставится в ~/.config/systemd/user/
+# командой `tools/phone install` (или вручную — docs/WATCH.md). Работает всё время: ждёт визитов часов.
+[Unit]
+Description=PopkaLinuxNothingPhone — часы PopkaWatch
+After=dbus.socket
+
+[Service]
+ExecStart=%h/naomi/build/watchd/naomi-watchd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

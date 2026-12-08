@@ -12,7 +12,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PKG=qt6-qtwebengine
-PARTS="qt6-qtwebengine qt6-qtwebengine-dev"
+# qt6-qtwebengine-dev на телефон не ставится: компиляторов там нет, его берёт из images/ двойник (tools/twin make)
+PARTS="qt6-qtwebengine"
 PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
 vm() { limactl shell nura -- bash -lc "$1"; }
@@ -92,14 +93,14 @@ install)
         rm -rf /tmp/naomi-webengine
         echo \"закреплено: \$(grep -E \"^qt6-qtwebengine\" /etc/apk/world | tr \"\\n\" \" \")\"'"
     "${SSH[@]}" 'pkill -TERM naomi-web || true'
-    echo "поставлено $ver. Браузер закрыт — откройте заново; потом — tools/webengine status"
+    echo "поставлено $ver. Дальше: tools/twin make, tools/phone build. Браузер закрыт — откройте заново; потом — tools/webengine status"
     ;;
 restore)
     ask_sudo
     printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
         set -e
         sed -i \"s/^\\(qt6-qtwebengine\\(-dev\\)\\{0,1\\}\\)=.*/\\1/\" /etc/apk/world
-        apk upgrade --available qt6-qtwebengine qt6-qtwebengine-dev 2>&1 | tail -5
+        apk upgrade --available qt6-qtwebengine 2>&1 | tail -5
         apk info -e -v qt6-qtwebengine'"
     "${SSH[@]}" 'pkill -TERM naomi-web || true'
     ;;

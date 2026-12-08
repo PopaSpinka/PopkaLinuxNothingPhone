@@ -17,12 +17,14 @@ QtObject {
     //   accent — цвет акцента: amber (янтарь), teal (бирюза), white (белый). Имя amber осталось: его зовут все экраны.
     //   settings — вид главного экрана «Настроек»: showcase («Витрина») или rings («Кольца»).
     //   homeBlur — размытие в жесте «домой»: 0 — нет, 1…10 — наборы Р1…Р10 (ShellView, blurSets); на пробу владельцу.
+    //   wallBright — яркость обоев главного: 0.2…1 (1 — как есть); поверх обоев — чёрный слой прозрачностью 1 − wallBright.
     property Settings look: Settings {
         location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/naomi/look.ini"
         category: "look"
         property string accent: "amber"
         property string settings: "showcase"
         property int homeBlur: 0
+        property real wallBright: 1
         property string lang: "ru"      // язык оболочки: ru | en (Lang.qml, docs/LANG.md)
     }
     readonly property color amber: look.accent === "teal" ? "#63b6b0" : look.accent === "white" ? "#ece9e3" : "#d8b25a"

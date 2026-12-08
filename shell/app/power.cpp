@@ -77,6 +77,10 @@ const int kAodExitMs = 700;
 // AOD ещё не погасли.
 const int kDawnHoldMs = 250;   // (было 350 и 1500: владелец попросил вдвое быстрее после того, как часы пропали)
 const int kDawnMs = 750;
+// Гашение и включение без AOD (выбор владельца 7 декабря 2026 из живых макетов, docs/mockups/sleep-mockups.html):
+// «Затухание» — картинка плавно уходит в чёрный (как ColorFade в Android), «Проявление» — главный появляется из чёрного
+const int kScreenOffMs = 400;
+const int kScreenOnMs = 250;
 const qreal kAodLevel = 0.3;   // по восприятию: подсветка ≈ 96 из 1023, ≈ 47 нит (2…500 нит линейно, displayconfig redfin)
 
 } // namespace
@@ -216,8 +220,19 @@ void Power::attach(QWindow *window)
 {
     window->installEventFilter(this);
     m_window = qobject_cast<QQuickWindow *>(window);
-    if (m_window)
+    if (m_window) {
         connect(m_window, &QQuickWindow::afterAnimating, this, &Power::aodFrame);
+        connect(m_window, &QQuickWindow::afterAnimating, this, &Power::fadeFrame);
+        // кадр с чёрным ушёл на панель — можно выключать (ждём два: первый мог быть начат до чёрного)
+        connect(m_window, &QQuickWindow::frameSwapped, this, [this] {
+            if (m_offSwaps <= 0)
+                return;
+            if (--m_offSwaps == 0)
+                finishOff();
+            else
+                m_window->update();
+        }, Qt::QueuedConnection);
+    }
     userActivity();
 }
 
@@ -229,7 +244,11 @@ void Power::sleep()
 
 void Power::sleepTo(bool aod)
 {
-    if (!aod || m_screen == Screen::Off) {
+    if (!aod && m_screen != Screen::Off) {   // совсем: затухание (из AOD — сразу в чёрный)
+        goDark(m_screen == Screen::On && !m_toAod ? kScreenOffMs : 0);
+        return;
+    }
+    if (m_screen == Screen::Off) {
         setScreen(aod ? Screen::Aod : Screen::Off);
         return;
     }
@@ -250,8 +269,16 @@ void Power::sleepTo(bool aod)
 
 void Power::wake()
 {
-    if (m_screen == Screen::Off) {
+    if (m_toOff) {   // передумали посреди затухания — назад с того же места
+        m_toOff = false;
+        m_offSwaps = 0;
+        fadeTo(0, kScreenOnMs);
+        userActivity();
+        return;
+    }
+    if (m_screen == Screen::Off) {   // панель включается с кадром чёрного; главный проявляется
         setScreen(Screen::On);
+        fadeTo(0, kScreenOnMs);
         return;
     }
     if (!m_toAod)   // включён или уже выходит из AOD
@@ -285,10 +312,8 @@ void Power::animateAod(qreal target, int fullMs)
 // вперёд, как анимации Qt по vsync: момент подготовки кадра гуляет на миллисекунды (после пробуждения поток
 // интерфейса разбирает данные naomid), и шаги по часам выходили неровными — от 0,040 до 0,067 хода за кадр.
 // По часам — только догнать, если отстал больше чем на 3 кадра
-void Power::aodFrame()
+qreal Power::framePeriod() const
 {
-    if (!m_aodRunning)
-        return;
     NaomiFrameSnapshot frames{};
     if (m_frameSnapshot)
         m_frameSnapshot(&frames);
@@ -298,7 +323,14 @@ void Power::aodFrame()
     qreal hz = frames.refreshHz;
     if (hz <= 1 && m_window && m_window->screen())
         hz = m_window->screen()->refreshRate();
-    const qreal period = 1000.0 / (hz > 1 ? hz : 60);
+    return 1000.0 / (hz > 1 ? hz : 60);
+}
+
+void Power::aodFrame()
+{
+    if (!m_aodRunning)
+        return;
+    const qreal period = framePeriod();
     if (!m_aodClock.isValid()) {
         if (m_aodWarmup++ == 0) {
             m_window->update();
@@ -328,6 +360,88 @@ void Power::aodFrame()
     }
     if (m_toAod)
         setScreen(Screen::Aod);   // дошли: дальше — AOD (касание и отпечаток будят, данные стоят)
+}
+
+// Погасить совсем. Сначала чёрный поверх всего (под ним оболочка уходит на главный — ShellView), потом кадр с ним
+// выводится на панель, и только тогда она выключается: включат — на панели чёрный, из него проявится главный
+void Power::goDark(int fullMs)
+{
+    if (m_toOff)
+        return;
+    if (!m_window) {
+        setScreen(Screen::Off);
+        return;
+    }
+    m_toOff = true;
+    m_idle.stop();
+    fadeTo(1, fullMs);
+}
+
+void Power::fadeTo(qreal target, int fullMs)
+{
+    m_fadeFrom = m_blackout;
+    m_fadeTo = target;
+    m_fadeMs = int(fullMs * qAbs(target - m_blackout));
+    m_offSwaps = 0;
+    if (m_fadeMs <= 0 || !m_window) {
+        m_fadeRunning = false;
+        setBlackout(target);
+        if (m_toOff && m_window) {
+            m_offSwaps = 2;
+            m_window->update();
+            QTimer::singleShot(150, this, [this] { if (m_offSwaps > 0) finishOff(); });   // кадр не вышел — всё равно гасить
+        }
+        return;
+    }
+    m_fadeRunning = true;
+    m_fadeClock.invalidate();
+    m_fadeWarmup = 0;
+    m_window->update();
+}
+
+// Ход чёрного — по кадрам окна, как aodFrame
+void Power::fadeFrame()
+{
+    if (!m_fadeRunning)
+        return;
+    const qreal period = framePeriod();
+    if (!m_fadeClock.isValid()) {
+        if (m_fadeWarmup++ == 0) {
+            m_window->update();
+            return;
+        }
+        m_fadeClock.start();
+        m_fadeT = 0;
+    } else {
+        m_fadeT = std::max(m_fadeT + period, m_fadeClock.elapsed() - 3 * period);
+    }
+    const qreal p = qMin(1.0, m_fadeT / m_fadeMs);
+    const QEasingCurve &curve = m_fadeTo > m_fadeFrom ? m_fadeOut : m_fadeIn;
+    m_fadeRunning = p < 1;
+    if (!m_fadeRunning && m_toOff) {   // дошли до чёрного: этот кадр и следующий — на панель, потом выключить
+        fadeTo(1, 0);
+        return;
+    }
+    setBlackout(m_fadeFrom + (m_fadeTo - m_fadeFrom) * curve.valueForProgress(p));
+    if (m_fadeRunning)
+        m_window->update();
+}
+
+void Power::setBlackout(qreal value)
+{
+    if (qFuzzyCompare(value + 1, m_blackout + 1))
+        return;
+    m_blackout = value;
+    emit blackoutChanged();
+}
+
+void Power::finishOff()
+{
+    m_offSwaps = 0;
+    if (!m_toOff)
+        return;
+    m_toOff = false;
+    setScreen(Screen::Off);
 }
 
 // Кадр перехода: яркость — от прежней к яркости AOD (по восприятию)
@@ -367,7 +481,13 @@ void Power::setScreen(Screen screen)
     const bool wasDozing = dozing();
     m_screen = screen;
     qCInfo(lcPower, "экран %s", screen == Screen::On ? "включён" : screen == Screen::Aod ? "в AOD" : "выключен");
+    if (screen != Screen::Off && m_toOff) {   // включили, пока гас (setScreen извне) — без затухания
+        m_toOff = false;
+        m_offSwaps = 0;
+    }
     if (was == Screen::Off) {
+        if (screen == Screen::Aod)   // AOD рисует свой экран — чёрный затухания не нужен
+            setBlackout(0);
         if (screen == Screen::Aod) {   // в AOD не переходом (из выключенного) — сразу
             m_toAod = true;
             m_awake = m_brightness;
@@ -480,8 +600,8 @@ void Power::setAod(bool on)
         return;
     m_aod = on;
     m_settings.setValue("display/aod", on);
-    if (!on && m_toAod)   // в AOD или по пути — погасить совсем
-        setScreen(Screen::Off);
+    if (!on && m_toAod)   // в AOD или по пути — погасить совсем (сразу в чёрный, кадр с ним — на панель)
+        goDark(0);
     emit aodChanged();
 }
 
@@ -715,7 +835,7 @@ bool Power::eventFilter(QObject *, QEvent *event)
             }
             return true;
         }
-        if (dozing()) {   // касание будит (и по пути в AOD), но интерфейсу не идёт: под пальцем мог быть орган
+        if (m_toOff || dozing()) {   // касание будит (и посреди затухания, и по пути в AOD), но интерфейсу не идёт: под пальцем мог быть орган
             m_wakeTouch = true;
             wake();
             return true;

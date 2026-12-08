@@ -1,6 +1,61 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — December 7, 2026
+
+**The phone now runs a system of its own size, and the install guide is rewritten for it.** Nura installs about
+1240 packages with the Phosh shell and the GNOME apps. This shell needs about 600 of them. Everything else is
+gone from my phone, the compilers too, and one command does the same on a freshly flashed phone. Also new since
+v0.5.0: a dot-matrix clock with the weather on the home screen, and my PopkaWatch watches talk to the phone.
+
+To get it on a phone that already runs an earlier release: update the repository, then `tools/phone slim check`
+to see what would go and `tools/phone slim` to do it (it asks for the sudo password and a confirmation), reboot,
+`tools/twin make`, `tools/phone build`, `tools/phone install`, `tools/phone run`. After `slim` the phone no longer
+answers to the name `nothing.local`; use its address (`docs/INSTALL.en.md`, step 6). A new install: follow
+`docs/INSTALL.en.md` from the top. The attached packages are the same as in v0.5.0: kernel `7.2.9-r110`, four
+libcamera packages `99990.8.0-r110`, two browser engine packages `qt6-qtwebengine` r111. The engine is built for
+Qt 6.12.0; the Nura repository has Qt 6.12.1 since December 7, and the engine is not tested with it
+(`docs/INSTALL.en.md`, step 9).
+
+The system:
+
+- **`tools/phone slim`** turns a fresh Nura with Phosh into this system. The phone's package list becomes
+  `device/base/world` and nothing else: Phosh, the GNOME apps, Firefox, Flatpak, CUPS, PipeWire, tuned, Avahi and
+  the Nura bundle `postmarketos-base-ui` go. The settings that came with that bundle (Wi-Fi with a stable address,
+  the camera memory rule, sensors, the Wi-Fi frequency table in the boot image) are now files in `device/base/`.
+  On my phone: 1279 packages → 603, the system 6.1 GB → 1.6 GB, memory after boot 570 MB → 424 MB, system
+  services 35 → 29, packages waiting in the updater 159 → 67. Scrolling is as smooth as before (2–3 dropped
+  frames in about 5690).
+- **The shell is built on the computer, not on the phone** (`tools/twin`). The "twin" is a copy of the phone's
+  system files plus the compilers, inside the same Lima virtual machine that builds the image. A full build takes
+  41 seconds, one changed file reaches the phone in 10–12 seconds. `tools/phone build` uses the twin by itself
+  and refuses to build if the twin's package versions differ from the phone's. This needs a Mac with an Apple
+  chip; on another computer `tools/phone build` still builds on the phone (`docs/INSTALL.en.md`, step 8).
+- `tools/libcamera install` and `tools/webengine install` put only the runtime packages on the phone. The
+  `-dev` packages stay on the computer for the twin.
+- Tested: on my phone, step by step, with a reboot after each step. The single command was run in a virtual
+  machine on a copy of the original Nura image and gave the same 603 packages; the shell then built from scratch
+  there against Qt 6.12.1. Not tested: a from-zero install on a second phone. Not tested after the cleanup:
+  Bluetooth headphones, internet sharing, the proximity sensor.
+- No calls or SMS for now: the Nura apps for them are removed, mine are not written yet.
+
+The shell:
+
+- Settings → Watch: the phone talks to PopkaWatch watches over Bluetooth LE, like the iPhone app — it waits for
+  the watch's visits, sends the time and the weather, shows the watch's battery, pairs and unpairs
+  (`docs/WATCH.md`). One phone per watch at a time.
+- Settings home is shorter: Desktop and Browser moved into System, and About phone is now part of System. System
+  opens scrolled to its buttons; the phone details are above.
+- The screen fades out to black when it turns off and fades in when it turns on. It no longer flashes the screen you
+  locked it on before showing home.
+- Settings → Themes: a brightness slider for the home wallpaper (20–100 %). The "blur when going home" effect now
+  blurs the wallpaper too, not only the buttons. The home buttons sit lower, as far from the bottom as from the left.
+- The swipe home no longer stalls and then jumps at the start when "blur when going home" is on: the blur layers
+  are prepared when the finger touches the bottom edge, not in the first frame of the swipe.
+- Home screen: a big dot-matrix clock and the weather under the camera strip, in the Nothing style — now, feels
+  like, today's high and low, and the next six hours with icons and the chance of rain. At night the icon is the
+  moon in its real phase, behind clouds when it is cloudy. The camera strip shows the date and the place instead of
+  the time. Settings → System → Weather: type a ZIP code or a city and pick a place from the list. Weather data:
+  Open-Meteo; US ZIP code points: Zippopotam.us.
 
 ## v0.5.0 — December 7, 2026
 

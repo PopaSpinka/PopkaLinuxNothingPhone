@@ -57,6 +57,7 @@ QVariantList busArgs(const QVariantList &args)
 BusMirror::BusMirror(const QString &name, const QVariantMap &defaults, const QStringList &signalNames,
                      QObject *parent)
     : QQmlPropertyMap(this, parent)
+    , m_service(SERVICE)
     , m_path(QStringLiteral("/org/naomi/Phone/") + name)
     , m_iface(QStringLiteral("org.naomi.Phone.") + name)
     , m_signals(signalNames)
@@ -65,11 +66,28 @@ BusMirror::BusMirror(const QString &name, const QVariantMap &defaults, const QSt
         insert(it.key(), it.value());
 }
 
+BusMirror::BusMirror(const QString &service, const QString &path, const QString &iface, bool session,
+                     const QVariantMap &defaults, QObject *parent)
+    : QQmlPropertyMap(this, parent)
+    , m_service(service)
+    , m_path(path)
+    , m_iface(iface)
+    , m_session(session)
+{
+    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
+        insert(it.key(), it.value());
+}
+
+QDBusConnection BusMirror::conn() const
+{
+    return m_session ? QDBusConnection::sessionBus() : bus();
+}
+
 void BusMirror::call(const QString &method, const QVariantList &args, const QJSValue &done)
 {
-    QDBusMessage msg = QDBusMessage::createMethodCall(SERVICE, m_path, m_iface, method);
+    QDBusMessage msg = QDBusMessage::createMethodCall(m_service, m_path, m_iface, method);
     msg.setArguments(busArgs(args));
-    auto *watcher = new QDBusPendingCallWatcher(bus().asyncCall(msg), this);
+    auto *watcher = new QDBusPendingCallWatcher(conn().asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, done, method](QDBusPendingCallWatcher *) {
         watcher->deleteLater();
         const QDBusMessage reply = watcher->reply();
@@ -90,23 +108,23 @@ void BusMirror::setListening(bool on)
         return;
     m_listening = on;
     if (on) {
-        bus().connect(SERVICE, m_path, PROPS, "PropertiesChanged", this,
+        conn().connect(m_service, m_path, PROPS, "PropertiesChanged", this,
                       SLOT(onProps(QString,QVariantMap,QStringList)));
         for (const QString &s : m_signals)
-            bus().connect(SERVICE, m_path, m_iface, s, this, SLOT(onSignal(QDBusMessage)));
+            conn().connect(m_service, m_path, m_iface, s, this, SLOT(onSignal(QDBusMessage)));
     } else {
-        bus().disconnect(SERVICE, m_path, PROPS, "PropertiesChanged", this,
+        conn().disconnect(m_service, m_path, PROPS, "PropertiesChanged", this,
                          SLOT(onProps(QString,QVariantMap,QStringList)));
         for (const QString &s : m_signals)
-            bus().disconnect(SERVICE, m_path, m_iface, s, this, SLOT(onSignal(QDBusMessage)));
+            conn().disconnect(m_service, m_path, m_iface, s, this, SLOT(onSignal(QDBusMessage)));
     }
 }
 
 void BusMirror::refresh()
 {
-    QDBusMessage msg = QDBusMessage::createMethodCall(SERVICE, m_path, PROPS, "GetAll");
+    QDBusMessage msg = QDBusMessage::createMethodCall(m_service, m_path, PROPS, "GetAll");
     msg << m_iface;
-    auto *watcher = new QDBusPendingCallWatcher(bus().asyncCall(msg), this);
+    auto *watcher = new QDBusPendingCallWatcher(conn().asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher](QDBusPendingCallWatcher *) {
         watcher->deleteLater();
         const QDBusMessage reply = watcher->reply();
@@ -163,7 +181,20 @@ PhoneClient::PhoneClient()
                                         {"kernelPinned", true}, {"kernelNew", QString()}, {"rollbackAt", 0LL},
                                         {"autoCheck", true}}, {}, this))
     , m_system(new BusMirror("System", {}, {}, this))
+    , m_watch(new BusMirror("org.naomi.Watch", "/org/naomi/Watch", "org.naomi.Watch", true,
+                            {{"state", "none"}, {"address", QString()}, {"name", QString()}, {"board", QString()},
+                             {"round", false}, {"firmware", QString()}, {"percent", -1}, {"millivolts", 0},
+                             {"charging", false}, {"usb", false}, {"lastSeen", 0LL}, {"since", 0LL}, {"plugged", 0LL},
+                             {"rate", 0.0}, {"log", QVariantList()}, {"nearby", QVariantList()}, {"note", QString()},
+                             {"exchange", 0.0}, {"weatherAt", 0LL}, {"visits", 0}}, this))
 {
+    // служба часов — своя, на шине пользователя: появилась (или перезапустилась) — перечитать
+    auto *watchSvc = new QDBusServiceWatcher("org.naomi.Watch", QDBusConnection::sessionBus(),
+                                             QDBusServiceWatcher::WatchForRegistration, this);
+    connect(watchSvc, &QDBusServiceWatcher::serviceRegistered, this, [this] {
+        if (m_watch->listening())
+            m_watch->refresh();
+    });
     auto *watcher = new QDBusServiceWatcher(SERVICE, bus(), QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
             [this](const QString &, const QString &, const QString &owner) {
@@ -177,7 +208,7 @@ PhoneClient::PhoneClient()
     m_available = bus().interface()->isServiceRegistered(SERVICE);
     for (BusMirror *m : mirrors()) {
         m->setListening(true);
-        if (m_available)
+        if (m_available || m == m_watch)
             m->refresh();
     }
 }
@@ -194,7 +225,7 @@ void PhoneClient::setActive(bool on, bool dozing)
         const bool listen = on || (dozing && (m == m_battery || m == m_sensors));
         const bool fresh = listen && !m->listening();
         m->setListening(listen);
-        if (fresh && m_available)
+        if (fresh && (m_available || m == m_watch))
             m->refresh();
     }
 }

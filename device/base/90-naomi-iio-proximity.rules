@@ -1,0 +1,6 @@
+# Датчики через сопроцессор Qualcomm (SSC): сказать iio-sensor-proxy, что там есть акселерометр и датчик приближения.
+# В Nura — postmarketos-base-ui-udev.
+ACTION=="remove", GOTO="naomi_iio_end"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"
+LABEL="naomi_iio_end"

@@ -4,6 +4,9 @@
 //   кольцо — Wi-Fi: светлое — подключён, тусклое — нет;
 //   косая — сотовая сеть: длина светлой части — сила сигнала; без сети — вся тусклая;
 //   прямая — батарея: длина янтарной части — заряд; ниже 15 % — красная.
+// На главном экране (home → 1) вместо времени — дата и место погоды моноширинным: «ПН 7 ДЕК · БРУКЛИН»; само время —
+// крупными точками в панели под полосой (WeatherPanel.qml, макет №5 «Две колонки», 7 декабря 2026). Смена — вместе с
+// проявлением главного (ShellView: homeOpacity).
 // Только для вида: касаний не берёт (шторку тянет зона над ней в ShellView). Всё из прямоугольников; меняется
 // раз в минуту (время) и когда меняется заряд или сеть. Данные — naomiPhone (служба naomid).
 import QtQuick
@@ -19,9 +22,34 @@ Item {
     readonly property bool cellOn: naomiPhone.cell.state === "registered" || naomiPhone.cell.state === "roaming"
     readonly property real signal: cellOn ? Math.max(0.15, Math.min(1, naomiPhone.cell.strength / 100)) : 0
     readonly property real charge: Math.max(0, Math.min(1, naomiPhone.battery.percent / 100))
+    property real home: 0           // 0 — время, 1 — дата и место (главный экран)
+
+    // глазок камеры Nothing Phone (1): круг Ø52,4 px, центр (115,5; 68,5) px панели 1080 × 2400 — в точках центр
+    // (42; 25), правый край — 51,5 (config_mainBuiltInDisplayCutout у Android)
+    Text {
+        x: 61
+        anchors.verticalCenter: parent.verticalCenter
+        visible: bar.home > 0
+        opacity: bar.home
+        text: {
+            const d = bar.now
+            const day = Lang.en ? ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d.getDay()]
+                                : ["ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"][d.getDay()]
+            const mon = Lang.en ? ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][d.getMonth()]
+                                : ["ЯНВ", "ФЕВ", "МАР", "АПР", "МАЯ", "ИЮН", "ИЮЛ", "АВГ", "СЕН", "ОКТ", "НОЯ", "ДЕК"][d.getMonth()]
+            return (Lang.en ? day + " " + mon + " " + d.getDate() : day + " " + d.getDate() + " " + mon)
+                   + (Weather.hasPlace ? " · " + Weather.place.name.toUpperCase() : "")
+        }
+        font.family: "Adwaita Mono"
+        font.pixelSize: 12
+        font.letterSpacing: 0.5
+        color: Theme.muted
+    }
 
     Text {
         x: 54                       // правее глазка камеры
+        visible: bar.home < 1
+        opacity: 1 - bar.home
         anchors.verticalCenter: parent.verticalCenter
         text: Qt.formatTime(bar.now, "HH:mm")
         font.family: Theme.soft

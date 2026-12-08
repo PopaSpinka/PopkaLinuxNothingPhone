@@ -8,7 +8,9 @@
 // раздел, потом закрыть программу).
 // Клавиатура (Keyboard.qml) выезжает, когда поле ввода просит её (naomiKeyboard); окно программы на это
 // время становится ниже. Кнопка питания гасит экран (C++: naomiPower); с AOD поверх всего — AodScreen, переход в
-// него и обратно — aodAmount (см. там). Погас экран — оболочка на главном (программа живёт дальше, как после «домой»).
+// него и обратно — aodAmount (см. там). Без AOD экран затухает в чёрный (blackout), под чёрным оболочка уходит на
+// главный (программа живёт дальше, как после «домой»), и только потом панель выключается; включили — главный
+// проявляется из чёрного.
 import QtQuick
 import QtQuick.Effects
 import QtCore
@@ -47,6 +49,12 @@ Item {
         [12, 0.3, 0, 0, 0], [0, 0, 12, 0, 0], [6, 0.4, 18, 0, 0], [10, 0.4, 14, 0.6, 0], [24, 0, 12, 0, 0.35]]
     readonly property var blurSet: blurSets[Theme.look.homeBlur] ?? blurSets[0]
     readonly property bool blurRun: homeFx && homeC > 0 && homeC < 1
+    // Слои размытия готовятся заранее — с касания нижней полосы (homePrep), а не в первом кадре жеста. Включение
+    // трёх слоёв (обои, главный, программа) — это создание эффектов и памяти под них: 26–41 мс, 3–5 кадров стоят,
+    // потом картинка догоняет палец рывком (замер 7 декабря 2026, docs/SMOOTH.md). Пока палец до порога жеста,
+    // ничего не движется — замирания не видно. Без размытия (blurSet 0) слоёв нет и готовить нечего
+    readonly property bool homePrep: app !== "" && (homeTouch.active || homeDrag.active)
+    readonly property bool blurLayers: blurRun || homePrep
     readonly property real appBlur: blurRun ? blurSet[0] * part(homeOut, blurSet[1], 1 - blurSet[1]) : 0     // dp
     readonly property real homeBlur: blurRun ? blurSet[2] * (1 - part(homeIn, blurSet[3], 1 - blurSet[3])) : 0
     readonly property real appOpacity: !homeFx ? appAx.newAlpha
@@ -350,8 +358,12 @@ Item {
         onTriggered: {
             const d = new Date()
             if (d.getMinutes() !== root.now.getMinutes() || d.getHours() !== root.now.getHours()
-                    || d.getDate() !== root.now.getDate())
+                    || d.getDate() !== root.now.getDate()) {
                 root.now = d
+                // погода главного: раз в минуту проверить возраст, запрос — только если данным больше 30 минут
+                // (Weather.qml); в AOD не спрашиваем
+                if (naomiPower.displayOn) Weather.touch()
+            }
         }
     }
     // датчики (naomid): свет — для автояркости, пока горит экран; движение — в AOD со второй ступенью (сдвинули —
@@ -365,7 +377,7 @@ Item {
     onWantMotionChanged: watchSensors()
     readonly property var motion: naomiPhone.sensors.motion   // счётчик движений службы
     onMotionChanged: naomiPower.moved()
-    Component.onCompleted: { watchSensors(); applyFunctions() }   // (Load перезапустил оболочку — его функции)
+    Component.onCompleted: { watchSensors(); applyFunctions(); Weather.touch() }   // (Load перезапустил оболочку — его функции)
     Connections {
         target: naomiPhone
         function onAvailableChanged() { if (naomiPhone.available) root.watchSensors(), root.applyFunctions() }   // naomid перезапустилась
@@ -379,7 +391,14 @@ Item {
     Connections {
         target: naomiPower
         function onDisplayOnChanged() {
+            if (naomiPower.displayOn)
+                Weather.touch()
             if (!naomiPower.displayOn)
+                root.goHome()
+        }
+        // гаснет совсем: под чёрным — на главный, его кадр уйдёт на панель до выключения (включат — сразу главный)
+        function onBlackoutChanged() {
+            if (naomiPower.blackout >= 1)
                 root.goHome()
         }
     }
@@ -393,26 +412,43 @@ Item {
         }
     }
 
-    Wallpaper {   // обои главного
+    Item {   // обои главного: размываются в жесте «домой» вместе с кнопками (тем же радиусом, homeBlur)
         anchors.fill: parent
-        visible: root.wallHome && opacity > 0
-        wall: root.wall
-        assetBase: root.assetBase
-        opacity: (root.wallAod ? aod.wallIn : 1 - root.aodAmount)
-    }
-    Image {   // свои обои главного: файл уже размером с экран — ни пересчёта, ни уменьшенных копий
-        anchors.fill: parent
-        source: root.ownWall ? naomiWallpaper.current : ""
-        asynchronous: true
-        smooth: true
-        visible: root.ownWall && opacity > 0 && !(root.app !== "" && appAx.atRest && appAx.progress === 1)
-        opacity: 1 - root.aodAmount
-    }
-    Rectangle {   // в AOD обои ещё темнее слоёв (часы читаются)
-        anchors.fill: parent
-        color: Theme.canvas
-        visible: root.wallHome && root.wallAod && opacity > 0
-        opacity: 0.35 * root.aodAmount
+        layer.enabled: root.blurLayers && root.blurSet[2] > 0 && (root.wallHome || root.ownWall)
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blurMax: 64
+            blur: Math.min(1, root.homeBlur * naomiDensity / 64)
+            autoPaddingEnabled: false   // края обоев не тают в прозрачное — размытие берёт крайние пиксели
+        }
+        Wallpaper {   // обои главного
+            anchors.fill: parent
+            visible: root.wallHome && opacity > 0
+            wall: root.wall
+            assetBase: root.assetBase
+            opacity: (root.wallAod ? aod.wallIn : 1 - root.aodAmount)
+        }
+        Image {   // свои обои главного: файл уже размером с экран — ни пересчёта, ни уменьшенных копий
+            anchors.fill: parent
+            source: root.ownWall ? naomiWallpaper.current : ""
+            asynchronous: true
+            smooth: true
+            visible: root.ownWall && opacity > 0 && !(root.app !== "" && appAx.atRest && appAx.progress === 1)
+            opacity: 1 - root.aodAmount
+        }
+        Rectangle {   // в AOD обои ещё темнее слоёв (часы читаются)
+            anchors.fill: parent
+            color: Theme.canvas
+            visible: root.wallHome && root.wallAod && opacity > 0
+            opacity: 0.35 * root.aodAmount
+        }
+        Rectangle {   // яркость обоев («Темы» → ползунок под обоями, Theme.look.wallBright): чёрный слой, без шейдера
+            anchors.fill: parent
+            color: "#000000"
+            visible: (root.wallHome || root.ownWall) && opacity > 0
+                     && !(root.app !== "" && appAx.atRest && appAx.progress === 1)   // под открытой программой не рисуется
+            opacity: 1 - Math.max(0.2, Math.min(1, Theme.look.wallBright))
+        }
     }
     HomeScreen {
         anchors.fill: parent
@@ -425,9 +461,9 @@ Item {
         glass: root.wallHome || root.ownWall ? "transparent" : Theme.canvas
         shiftX: aod.shiftX; shiftY: aod.shiftY   // (в AOD — против выгорания)
         backdrop: aod.wallIn                     // (вторая ступень AOD: без панели «Background»)
-        visible: root.homeOpacity > 0
+        visible: root.homeOpacity > 0 || root.homePrep && root.blurSet[2] > 0   // слой готовится и под программой
         opacity: root.homeOpacity
-        layer.enabled: root.blurRun && root.blurSet[2] > 0
+        layer.enabled: root.blurLayers && root.blurSet[2] > 0
         layer.effect: MultiEffect {   // размытие — в пикселях панели: dp × плотность, не больше blurMax
             blurEnabled: true
             blurMax: 64
@@ -444,7 +480,7 @@ Item {
         visible: root.app !== "" && root.appOpacity > 0
         opacity: root.appOpacity
         scale: root.appScale
-        layer.enabled: root.blurRun && root.blurSet[0] > 0
+        layer.enabled: root.blurLayers && root.blurSet[0] > 0
         layer.effect: MultiEffect {
             blurEnabled: true
             blurMax: 64
@@ -593,7 +629,9 @@ Item {
         // Путь — от положения пальца при подхвате (centroid.scenePosition), не translation: в Qt 6.10 она в
         // момент подхвата 0, а со следующим движением сразу считается от точки касания — переход прыгал на
         // весь порог жеста (10 dp) за кадр. Так во всех жестах оболочки
+        PointHandler { id: homeTouch }   // палец лёг в полосу — готовим слои размытия (homePrep)
         DragHandler {
+            id: homeDrag
             target: null
             xAxis.enabled: false
             property bool on: false
@@ -657,6 +695,8 @@ Item {
     StatusBar {
         width: parent.width
         now: root.now
+        // на своём главном (не проекта студии) вместо времени — дата и место: время там крупно, в панели погоды
+        home: root.projectHome === null ? Math.max(0, Math.min(1, root.homeOpacity)) * (root.app === "" || !appAx.atRest || appAx.progress < 1 ? 1 : 0) : 0
         visible: !root.app.startsWith("screen:") && !root.underCutout.includes(root.app) && !root.appFull
     }
 
@@ -705,6 +745,14 @@ Item {
         deep: naomiPower.deep
         now: root.now
         onCovered: root.goHome()
+    }
+
+    // Гашение и включение экрана без AOD (naomiPower.blackout): «Затухание» в чёрный и «Проявление» из него
+    Rectangle {
+        anchors.fill: parent
+        color: "#000000"
+        opacity: naomiPower.blackout
+        visible: opacity > 0
     }
 
     // замер плавности «строго» (tools/phone bench, frame_meter.h): невидимая точка вертится — кадр каждый период панели
