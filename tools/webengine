@@ -55,8 +55,9 @@ build)
         pmbootstrap -y --timeout 36000 build --force --arch aarch64 $PKG > $LOG 2>&1 || { tail -40 $LOG; exit 1; }
         tail -5 $LOG"
     ver=$(vm "sed -n 's/^pkgver=//p' $APORT/APKBUILD")-r$pkgrel
-    rm -rf images/webengine && mkdir -p images/webengine
-    for part in $PARTS; do
+    # прежние пакеты не стираем: пока телефон на старом движке, его -dev нужен двойнику (tools/twin make)
+    mkdir -p images/webengine
+    for part in $PARTS qt6-qtwebengine-dev; do
         vm "cat \$HOME/.local/var/pmbootstrap/packages/edge/aarch64/$part-$ver.apk" > "images/webengine/$part-$ver.apk"
     done
     ls -l images/webengine/ | tail -n +2

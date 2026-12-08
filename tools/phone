@@ -159,7 +159,7 @@ update-seed)
     # «Обновления» перед установкой сохраняют старые версии пакетов, чтобы было что вернуть. Пакеты, поставленные
     # ещё при сборке образа, на телефоне не лежат — они есть в виртуалке nura (запас pmbootstrap). Нужен NAOMI_SUDO.
     : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
-    need=$(printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" /usr/local/lib/naomi/naomi-update missing')
+    need=$(printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" env NAOMI_UPDATE_QT='"${NAOMI_UPDATE_QT:-}"' /usr/local/lib/naomi/naomi-update missing')
     [ -n "$need" ] || { echo "всё нужное на телефоне уже есть"; exit 0; }
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     for nv in $need; do

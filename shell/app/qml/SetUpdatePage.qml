@@ -89,6 +89,13 @@ SetPage {
              : page.u.kernelNew !== "" ? page.u.kernelNew + Lang.t(" · пересборка на mac", " · rebuild on mac") : Lang.t("наше · правка есть", "ours · patched")
         lit: page.u.kernelNew !== ""
     }
+    SetRow {   // Qt отсюда не обновляется: под него на Mac собираются движок браузера и оболочка
+        visible: page.u.qtNew !== ""
+        chevron: false
+        title: "Qt"
+        value: page.u.qtNew + Lang.t(" · сборка на mac", " · build on mac")
+        lit: true
+    }
     Item { width: 1; height: 12 }
     SetButton {
         width: parent.width

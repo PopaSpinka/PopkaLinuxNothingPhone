@@ -37,6 +37,9 @@ QtObject {
     readonly property string sans: "Google Sans"         // текст и подписи: с кириллицей, насыщенность 400–700
     readonly property string clock: "Google Sans Flex"   // цифры часов: скругление (ROND) и любая насыщенность; кириллицы нет
     readonly property string mono: "Ubuntu Sans Mono"    // цифры столбиком: HUD
+    // «терминальный» моноширинный с кириллицей: погода и дата главного экрана, подписи кнопок под ней. Владельцу
+    // понравился (7 декабря 2026); прежде код звал «Adwaita Mono», которого на телефоне нет, — подставлялся этот же
+    readonly property string term: "Droid Sans Mono"
     // «Настройки»: мягкий шрифт Google Sans Flex со скруглением (ROND 100) — просьба владельца, 1 декабря 2026.
     // Кириллицы в нём нет: русские буквы берутся из запасного шрифта, латиница и цифры — из него.
     readonly property string soft: "Google Sans Flex"

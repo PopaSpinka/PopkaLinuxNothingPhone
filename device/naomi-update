@@ -90,6 +90,19 @@ scan() {
             print $2 "\t" old "\t" new "\t" o "\t" flags "\t" $1
         }' "$DIR/origins" "$DIR/sim" > "$DIR/packages.tmp"
     mv "$DIR/packages.tmp" "$DIR/packages"
+    # Qt отсюда не ставится: под новый Qt на Mac собираются движок браузера и оболочка (компиляторов на телефоне
+    # нет). Пакеты Qt из списка убираем и обновляем остальное по именам; про новый Qt только сообщаем (qt_new).
+    if [ -z "$ONLY" ] && [ "${NAOMI_UPDATE_QT:-}" != 1 ] && cut -f4 "$DIR/packages" | grep -q '^qt6-'; then
+        put qt_new "$(awk -F '\t' '$1 == "qt6-qtbase" { print $3 }' "$DIR/packages")"
+        ONLY=$(awk -F '\t' '$4 !~ /^qt6-/ && $6 != "Purging" { print $1 }' "$DIR/packages" | tr '\n' ' ')
+        if [ -z "$ONLY" ]; then
+            : > "$DIR/packages"
+        else
+            scan; return $?
+        fi
+    elif [ -z "$ONLY" ]; then
+        put qt_new ""
+    fi
     put count "$(wc -l < "$DIR/packages" | tr -d ' ')"
     put important "$(awk -F '\t' '$5 != ""' "$DIR/packages" | cut -f4 | sort -u | wc -l | tr -d ' ')"
     return 0
@@ -152,6 +165,8 @@ cmd_install() {
     total=$(get count)
     [ "$total" -gt 0 ] || { put state idle; put checked "$(date +%s)"; exit 0; }
     cut -f1 "$DIR/packages" | grep -qx "$PKG" && fail "в списке оказалось ядро — обновление остановлено (docs/KERNEL.md)"
+    [ "${NAOMI_UPDATE_QT:-}" = 1 ] || ! cut -f4 "$DIR/packages" | grep -q '^qt6-' \
+        || fail "обновление тянет за собой Qt — ставить с Mac (docs/UPDATE.md)"
     kernel_before=$(get kernel_pkg)
 
     # копия для возврата: старые версии пакетов, список world, загрузочный раздел
@@ -186,15 +201,11 @@ cmd_install() {
     [ "$(get kernel_pkg)" = "$kernel_before" ] || fail "пакет ядра сменился: было $kernel_before, стало $(get kernel_pkg). С Mac: tools/kernel build, tools/kernel install"
     [ "$(get kernel_pinned)" = 1 ] || fail "ядро больше не закреплено. С Mac: tools/kernel install"
 
-    # оболочка собрана под свою версию Qt: Qt обновился — пересобрать её до перезагрузки
+    # оболочка и движок браузера собраны под свою версию Qt. Сюда Qt попадает, только если его потянул за собой
+    # другой пакет или обновление ведут с Mac (NAOMI_UPDATE_QT=1): тогда до перезагрузки — сборка на Mac.
     if cut -f4 "$DIR/rollback/packages" | grep -q '^qt6-'; then
-        put phase "пересборка оболочки"
-        log "Qt обновился: пересборка оболочки"
-        if su -s /bin/sh "$OWNER" -c 'cd ~/naomi && ninja -C build' >> "$DIR/log" 2>&1; then
-            install -m 755 "/home/$OWNER/naomi/build/naomid/naomid" /usr/local/lib/naomi/naomid
-        else
-            fail "Qt обновился, а оболочка не пересобралась. До перезагрузки: «Вернуть как было» или с Mac tools/phone build"
-        fi
+        log "Qt обновился: до перезагрузки собрать с Mac движок и оболочку"
+        [ "${NAOMI_UPDATE_QT:-}" = 1 ] || fail "Qt обновился. До перезагрузки: «Вернуть как было» или с Mac tools/webengine, tools/twin make, tools/phone build"
     fi
 
     cat /proc/sys/kernel/random/boot_id > "$DIR/pending"

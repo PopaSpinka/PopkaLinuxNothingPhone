@@ -253,15 +253,16 @@ Check with `tools/libcamera status`. To build it yourself: `tools/libcamera buil
 in [CAMERA.md](CAMERA.md) (Russian).
 
 **Browser engine at 120 Hz.** The browser runs on the system's Qt WebEngine, but smooth scrolling needs our build
-of it. Put the two `qt6-qtwebengine-…-6.140.0-r111.apk` packages into `images/webengine/`, then:
+of it. Put the two `qt6-qtwebengine-…-6.140.0-r112.apk` packages into `images/webengine/`, then:
 
 ```bash
 tools/webengine install
 ```
 
 Check with `tools/webengine status`; go back to the system's engine with `tools/webengine restore`. **The package
-is built for Qt 6.12.0. On December 7, 2026 the Nura repository already has Qt 6.12.1, and the package is not
-tested with it.** If the browser does not open after the install, run `tools/webengine restore` and either stay
+is built for Qt 6.12.1, which the Nura repository has had since December 7, 2026, and it is tested with it on my
+phone. On a phone that still has Qt 6.12.0, update the system first.** When Nura moves to the next Qt the package
+will be out of date. If the browser does not open after the install, run `tools/webengine restore` and either stay
 on the system's engine or build it yourself (`tools/webengine build`, hours). Details are in [WEB.md](WEB.md) and
 [SMOOTH.md](SMOOTH.md) (Russian).
 
@@ -313,10 +314,10 @@ tools/phone build && tools/phone run
   second phone.
 - Step 8: on my phone the shell has been built in the twin since December 7, 2026. Making a twin for a fresh
   system (compilers from the repository) was checked in the same virtual machine: the shell built from scratch in
-  50 seconds with Qt 6.12.1 and the system's libcamera and engine. I could not run that build on a phone: I have
-  no second phone.
+  50 seconds with Qt 6.12.1 and the system's libcamera and engine. On December 7, 2026 I went the same way on my own phone when it
+  moved to Qt 6.12.1: a twin with compilers from the repository, a build, a run. It works.
 - Step 9: all three packages are on my phone. A trial install on a copy of today's system showed that the
-  dependencies resolve. The engine was not tested with Qt 6.12.1.
+  dependencies resolve. The `r112` engine is built for Qt 6.12.1 and runs on my phone (December 7, 2026).
 
 ## Going back to Android
 

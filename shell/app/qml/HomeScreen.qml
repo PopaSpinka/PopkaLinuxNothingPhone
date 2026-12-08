@@ -1,6 +1,6 @@
-// Главный экран — только список программ внизу, по образцу пользователя (приложение Tesla, 11 ноября 2026):
-// значок, название, подпись, «›». Сверху — часы и погода (WeatherPanel; 7 декабря 2026, выбор владельца из макетов). Касание строки открывает программу; когда палец отпущен, строка тускнеет, как строка
-// «Настроек», вместе с началом перехода (TapFlash; просьба владельца 2 декабря 2026), при нажатии — ничего.
+// Главный экран — ряд из четырёх круглых кнопок программ внизу (макет №5 «Ряд кругов», выбор владельца 7 декабря
+// 2026; до того — список строк по образцу приложения Tesla). Сверху — часы и погода (WeatherPanel; 7 декабря 2026, выбор владельца из макетов). Касание кнопки открывает программу; когда палец отпущен, кнопка тускнеет
+// вместе с началом перехода (TapFlash; просьба владельца 2 декабря 2026), при нажатии — ничего.
 // Проект студии NaomiPhone загружен (screen — его главный экран, ShellView) — вместо списка его слои (Naomi.Screens):
 // строка программы проекта открывает программу телефона с тем же именем (apps[row].id: chat, notes, settings),
 // слой со ссылкой — экран проекта (openScreen → ShellView: ProjectPage).
@@ -56,56 +56,42 @@ Item {
         transform: Translate { x: root.shiftX; y: root.shiftY }
     }
 
-    Column {
-        id: list
+    // кнопки программ — ряд из четырёх кругов внизу: значок точками (DotIcon), подпись капсом шрифтом погоды под
+    // кругом. Макет №5 «Ряд кругов» (shots/home-dock-variants; выбор владельца 7 декабря 2026). Поля слева и справа —
+    // Theme.margin, как у погоды над ними; круги — без размытия под собой (тёмная заливка): размытие стоило бы кадров.
+    Item {
+        id: dock
         visible: root.screen === null
+        readonly property real d: 70
+        readonly property real gap: (width - 2 * Theme.margin - 4 * d) / 3
         anchors.left: parent.left; anchors.right: parent.right
-        // от низа значка последней строки (шестерёнки) до низа экрана — столько же, сколько от края экрана до значка
-        // слева (~22): значок в середине строки 68, сам ~22 высотой — 34 − 11 − 1 = 22
-        anchors.bottom: parent.bottom; anchors.bottomMargin: -1
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 36
+        height: d + 12 + 14
         transform: Translate { x: root.shiftX; y: root.shiftY }
         Repeater {
             model: root.apps
             Item {
-                id: row
+                id: btn
                 required property var modelData
-                width: list.width
-                height: 68
-                opacity: 1 - 0.45 * flash.level   // как строка «Настроек» (SetRow): значок и надписи тускнеют
+                required property int index
+                x: Theme.margin + index * (dock.d + dock.gap)
+                width: dock.d; height: dock.height
+                opacity: 1 - 0.45 * flash.level
                 TapFlash { id: flash }
+                Rectangle {
+                    width: dock.d; height: dock.d; radius: dock.d / 2
+                    color: Qt.rgba(0.055, 0.055, 0.055, 0.62 + 0.25 * flash.level)
+                    border.width: 1; border.color: "#2e2e2e"
+                    DotIcon { anchors.centerIn: parent; name: btn.modelData.app }
+                }
                 Text {
-                    x: 33 - width / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: row.modelData.icon
-                    font.family: "Material Symbols Rounded"; font.pixelSize: 26
-                    font.variableAxes: ({ "FILL": 1, "wght": 400, "opsz": 24 })
-                    renderType: Text.NativeRendering   // у залитых значков контуры накладываются — по полю расстояний дыры
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: dock.d + 12
+                    text: btn.modelData.title.toUpperCase()
+                    font.family: Theme.term; font.pixelSize: 10; font.letterSpacing: 1
                     color: Theme.muted
                 }
-                Column {
-                    x: 64
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
-                    Text {
-                        text: row.modelData.title
-                        font.family: Theme.sans; font.pixelSize: 21; font.weight: Font.Medium
-                        color: Theme.text
-                    }
-                    Text {
-                        visible: row.modelData.sub !== ""
-                        text: row.modelData.sub
-                        font.family: Theme.sans; font.pixelSize: 15
-                        color: Theme.muted
-                    }
-                }
-                Text {
-                    anchors.right: parent.right; anchors.rightMargin: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "chevron_right"
-                    font.family: "Material Symbols Rounded"; font.pixelSize: 24
-                    color: Theme.dim
-                }
-                TapHandler { onTapped: { flash.go(); root.open(row.modelData.app) } }
+                TapHandler { onTapped: { flash.go(); root.open(btn.modelData.app) } }
             }
         }
     }

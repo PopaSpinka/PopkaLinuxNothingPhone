@@ -3,7 +3,7 @@ maintainer="PopkaLinuxNothingPhone <noreply@example.com>"
 pkgname=qt6-qtwebengine
 pkgver=6.140.0
 _pkgver=${pkgver/_/-}
-pkgrel=111
+pkgrel=112
 # latest commit of 140-based branch of qtwebengine-chromium
 _chromium_commit="55deb2693755df04961dc1ae7322c8aa6094f4fb"
 pkgdesc="Provides support for web applications using the Chromium browser project"

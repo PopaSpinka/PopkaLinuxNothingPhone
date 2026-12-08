@@ -89,8 +89,14 @@
   когда окно на деле отдало кадр на экран.
 - Рецепт сборки — `device/webengine/aport/`: рецепт Alpine для `qt6-qtwebengine` 6.140.0 как есть, плюс наша
   правки в списке, без пакета отладки, выпуск 111 (у системы — 4).
+- **Память при сборке после смены Qt** (7 декабря 2026): файлы движка, зависящие от Qt, компилируются все заново
+  и одновременно, каждый просит около 3 ГБ; виртуалке (13 ГБ) не хватило дважды — `cc1plus` «Killed». Перед такой
+  сборкой: `limactl shell nura -- sudo swapon /swapfile-naomi` (файл 16 ГБ уже создан) и
+  `limactl shell nura -- pmbootstrap config jobs 5`; после — `swapoff` и `jobs 7`. В виртуалке в это время ничего
+  больше не запускать (`tools/twin make`, сборку оболочки). С этим сборка под Qt 6.12.1 заняла около часа.
 - Инструмент — `tools/webengine`: `status`, `build` (часы; журнал — `tools/webengine log`), `install`, `restore`.
-  Пакеты — в `images/webengine/`. На телефоне версия закрепляется в `/etc/apk/world`, как у libcamera.
+  Пакеты — в `images/webengine/` (рабочий и `-dev`; прежние версии сборка не стирает: пока телефон на старом
+  движке, его `-dev` нужен двойнику). На телефоне версия закрепляется в `/etc/apk/world`, как у libcamera.
 - Настройка без пересборки — переменные окружения браузера: `QTWEBENGINE_VSYNC=off|rate|lock` (`off` — как было,
   `rate` — только частота, `lock` — частота и подстройка такта, по умолчанию), `QTWEBENGINE_VSYNC_HZ`,
   `QTWEBENGINE_VSYNC_OFFSET_US`, `QTWEBENGINE_VSYNC_SLOP_US` (описаны в начале правки).

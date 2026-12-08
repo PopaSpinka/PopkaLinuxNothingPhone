@@ -40,7 +40,7 @@ Item {
             return (Lang.en ? day + " " + mon + " " + d.getDate() : day + " " + d.getDate() + " " + mon)
                    + (Weather.hasPlace ? " · " + Weather.place.name.toUpperCase() : "")
         }
-        font.family: "Adwaita Mono"
+        font.family: Theme.term
         font.pixelSize: 12
         font.letterSpacing: 0.5
         color: Theme.muted

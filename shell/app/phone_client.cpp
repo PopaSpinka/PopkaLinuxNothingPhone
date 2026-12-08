@@ -178,7 +178,7 @@ PhoneClient::PhoneClient()
                                         {"important", 0}, {"checked", 0LL}, {"lastUpdate", 0LL}, {"error", QString()},
                                         {"result", QString()}, {"resultAt", 0LL}, {"packages", QVariantList()},
                                         {"news", QVariantList()}, {"kernelVersion", QString()}, {"kernelOurs", true},
-                                        {"kernelPinned", true}, {"kernelNew", QString()}, {"rollbackAt", 0LL},
+                                        {"kernelPinned", true}, {"kernelNew", QString()}, {"qtNew", QString()}, {"rollbackAt", 0LL},
                                         {"autoCheck", true}}, {}, this))
     , m_system(new BusMirror("System", {}, {}, this))
     , m_watch(new BusMirror("org.naomi.Watch", "/org/naomi/Watch", "org.naomi.Watch", true,

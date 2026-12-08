@@ -80,6 +80,7 @@ void Update::load()
                           : !QDir("/sys/bus/auxiliary/devices").entryList({"pmic_glink.power-supply.*"}).isEmpty());
     set("KernelPinned", kv.value("kernel_pinned", "1") == "1");
     set("KernelNew", kv.value("kernel_new"));
+    set("QtNew", kv.value("qt_new"));
     set("RollbackAt", kv.value("rollback_at").toLongLong());
 
     QVariantList packages;

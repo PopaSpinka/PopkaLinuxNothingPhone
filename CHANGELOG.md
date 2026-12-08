@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.6.1 — December 7, 2026
+
+**The browser engine is rebuilt for Qt 6.12.1, and the Update button no longer breaks on a new Qt.** Nura moved to
+Qt 6.12.1 on the day of v0.6.0, and the engine attached to that release was built for 6.12.0. The attached
+`qt6-qtwebengine-6.140.0-r112` is built for 6.12.1 and tested on my phone: scrolling is as smooth as before. The
+kernel and libcamera packages are the same as in v0.6.0.
+
+To update a phone that runs v0.6.0: update the repository, `tools/phone build`, `tools/phone install`, then
+install the system updates with the button (Settings → System → Updates) and reboot. After that follow the "Новый
+Qt" section of `docs/UPDATE.md` with the attached engine in `images/webengine/` (skip its first step, the build).
+
+- System updates: Qt is no longer installed by the Update button. Like the kernel, a new Qt needs the browser
+  engine and the shell rebuilt on the Mac, so the button updates everything else and the screen shows a
+  "Qt · build on mac" row. The steps are in `docs/UPDATE.md`, section "Новый Qt" (Russian).
+- Before the fix the update script tried to rebuild the shell on the phone after a Qt update, but the phone has
+  had no compilers since v0.6.0, so the update would have ended in an error with the new Qt already installed.
+- `tools/webengine build` keeps the previous packages and also saves the `-dev` package the twin needs.
+- `docs/WEB.md` says how much memory the engine build needs after a Qt change and what to do about it.
+- Home screen: the app list is now a row of four round buttons with dot-matrix icons and labels in the weather
+  widget's monospace font; the weather widget is slightly larger so the hourly row has equal margins on both sides.
+
 ## v0.6.0 — December 7, 2026
 
 **The phone now runs a system of its own size, and the install guide is rewritten for it.** Nura installs about

@@ -34,6 +34,7 @@ class Update : public BusObject
     Q_PROPERTY(bool KernelOurs READ kernelOurs)      // правка заряда в работающем ядре есть
     Q_PROPERTY(bool KernelPinned READ kernelPinned)  // версия ядра закреплена в /etc/apk/world
     Q_PROPERTY(QString KernelNew READ kernelNew)     // версия ядра новее в репозитории системы; "" — нет
+    Q_PROPERTY(QString QtNew READ qtNew)             // вышел новый Qt: ставится с Mac вместе с движком и оболочкой; "" — нет
     Q_PROPERTY(qlonglong RollbackAt READ rollbackAt) // когда сделана копия для возврата, 0 — копии нет
     Q_PROPERTY(bool AutoCheck READ autoCheck)
 
@@ -57,6 +58,7 @@ public:
     bool kernelOurs() const { return prop("KernelOurs").toBool(); }
     bool kernelPinned() const { return prop("KernelPinned").toBool(); }
     QString kernelNew() const { return prop("KernelNew").toString(); }
+    QString qtNew() const { return prop("QtNew").toString(); }
     qlonglong rollbackAt() const { return prop("RollbackAt").toLongLong(); }
     bool autoCheck() const { return prop("AutoCheck").toBool(); }
 
