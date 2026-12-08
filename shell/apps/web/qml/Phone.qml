@@ -704,6 +704,25 @@ Window {
         select.worldId = WebEngineScript.ApplicationWorld
         select.runsOnSubFrames = true
         profile.userScripts.insert(select)
+        // Видео раскодирует видеоблок (webHost.hwVideo): YouTube без AV1 — его видеоблок не умеет, и он ушёл бы на
+        // процессор; YouTube берёт VP9 (scripts/youtube-noav1.js). Видеоблок выключен — как было, без сценария
+        if (webHost.hwVideo) {
+            const codecs = WebEngine.script()
+            codecs.name = "naomi-youtube-codecs"
+            codecs.sourceUrl = webScripts + "/youtube-noav1.js"
+            codecs.injectionPoint = WebEngineScript.DocumentCreation
+            codecs.worldId = WebEngineScript.MainWorld
+            codecs.runsOnSubFrames = true
+            profile.userScripts.insert(codecs)
+            // и ролики в 1080p по умолчанию (scripts/youtube-hd.js): YouTube по размеру окна ставил телефону 480p
+            const hd = WebEngine.script()
+            hd.name = "naomi-youtube-hd"
+            hd.sourceUrl = webScripts + "/youtube-hd.js"
+            hd.injectionPoint = WebEngineScript.DocumentCreation
+            hd.worldId = WebEngineScript.MainWorld
+            hd.runsOnSubFrames = true
+            profile.userScripts.insert(hd)
+        }
         profile.downloadRequested.connect((download) => { download.accept(); win.download = download })
         webFilter.attach(profile)
         view.profile = profile

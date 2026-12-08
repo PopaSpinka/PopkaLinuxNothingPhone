@@ -32,7 +32,7 @@ public:
         const int blocks = ((width + 15) / 16) * ((height + 15) / 16);
         return std::clamp(1530000 / blocks, 30, maxOperatingRate(width, height));
     }
-    // То, что осталось кадру, когда другие программы заняли taken блоков в секунду (гости кодека — PopkaTV)
+    // То, что осталось кадру, когда другие программы заняли taken блоков в секунду (гости кодека)
     static int leftOperatingRate(int width, int height, int taken)
     {
         const int blocks = ((width + 15) / 16) * ((height + 15) / 16);

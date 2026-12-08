@@ -1,0 +1,63 @@
+--- a/src/3rdparty/chromium/media/ffmpeg/ffmpeg_common.cc
++++ b/src/3rdparty/chromium/media/ffmpeg/ffmpeg_common.cc
+@@ -1078,7 +1078,10 @@
+ }
+ 
+ const char* GetAllowedAudioDecoders() {
+-#if BUILDFLAG(USE_PROPRIETARY_CODECS)
++#if BUILDFLAG(USE_PROPRIETARY_CODECS) && BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
++// PopkaLinuxNothingPhone: AC-3 / E-AC-3 are decoded by FFmpeg (the build flag alone only reports them supported)
++#define EXTRA_CODECS ",aac,ac3,eac3"
++#elif BUILDFLAG(USE_PROPRIETARY_CODECS)
+ #define EXTRA_CODECS ",aac"
+ #else
+ #define EXTRA_CODECS
+--- a/src/3rdparty/chromium/media/gpu/v4l2/mt21/mt21_util.h
++++ b/src/3rdparty/chromium/media/gpu/v4l2/mt21/mt21_util.h
+@@ -595,7 +595,7 @@
+             vshlq_u32(
+                 vshlq_u32(accumulator[i], vreinterpretq_s32_u32(unary_len[i])),
+                 vsubq_s32(vreinterpretq_s32_u32(binary_len[i]),
+-                          dword_literal_32)));
++                          vreinterpretq_s32_u32(dword_literal_32))));
+       },
+       4)
+ 
+@@ -752,7 +752,8 @@
+   const uint8x16_t min_pred = vminq_u8(up, right);
+   const uint8x16_t max_pred = vmaxq_u8(up, right);
+   const uint8x16_t right_grad = vreinterpretq_u8_s8(vaddq_s8(
+-      right, vsubq_s8(vreinterpretq_s8_u8(up), vreinterpretq_s8_u8(up_right))));
++      vreinterpretq_s8_u8(right),
++      vsubq_s8(vreinterpretq_s8_u8(up), vreinterpretq_s8_u8(up_right))));
+   const uint8x16_t up_right_above_max = vcgtq_u8(up_right, max_pred);
+   const uint8x16_t up_right_below_min = vcltq_u8(up_right, min_pred);
+   uint8x16_t pred = vbslq_u8(up_right_above_max, max_pred, min_pred);
+--- a/src/3rdparty/chromium/media/gpu/v4l2/v4l2_utils.cc
++++ b/src/3rdparty/chromium/media/gpu/v4l2/v4l2_utils.cc
+@@ -563,9 +563,9 @@
+ struct timeval TimeDeltaToTimeVal(base::TimeDelta time_delta) {
+   const int64_t time_delta_linear = time_delta.InMicroseconds();
+   constexpr int64_t kMicrosecondsPerSecond = 1000 * 1000;
+-  return {.tv_sec = base::checked_cast<__time_t>(time_delta_linear /
++  return {.tv_sec = base::checked_cast<decltype(timeval::tv_sec)>(time_delta_linear /
+                                                  kMicrosecondsPerSecond),
+-          .tv_usec = base::checked_cast<__suseconds_t>(time_delta_linear %
++          .tv_usec = base::checked_cast<decltype(timeval::tv_usec)>(time_delta_linear %
+                                                        kMicrosecondsPerSecond)};
+ }
+ 
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -535,6 +535,11 @@
+                 ARGS use_vaapi
+                 CONDITION QT_FEATURE_webengine_vaapi
+             )
++            # PopkaLinuxNothingPhone (device/webengine/0006-v4l2-video.patch): the phone's hardware video block
++            # (Qualcomm iris, stateful V4L2: H.264, HEVC, VP9 decode; H.264, HEVC encode). Chromium only uses it
++            # with --enable-features=AcceleratedVideoDecoder (and AcceleratedVideoEncoder); without them the
++            # engine decodes in software as before. AC-3 / E-AC-3 audio is decoded by the system FFmpeg.
++            list(APPEND gnArgArg use_v4l2_codec=true enable_platform_ac3_eac3_audio=true)
+             extend_gn_list(gnArgArg
+                 ARGS ozone_platform_x11 use_xkbcommon
+                 CONDITION QT_FEATURE_webengine_ozone_x11

@@ -19,6 +19,7 @@
 #   tools/phone hand [адрес] [секунд] — запись, пока человек листает сам; разбор замираний (docs/DIAG.md)
 #   tools/phone touchrate — сколько раз в секунду тачскрин сообщает о пальце (водить пальцем 5 с)
 #   tools/phone log     — журнал оболочки
+#   tools/phone open ИМЯ — открыть программу телефона (web, settings, gallery, camera), как касанием на главном
 #   tools/phone update-seed — довезти с Mac старые версии пакетов для возврата после обновления (docs/UPDATE.md)
 #   tools/phone ssh     — зайти на телефон
 set -euo pipefail
@@ -151,6 +152,9 @@ ktrace)
 touchrate)
     # частота сообщений тачскрина (docs/SMOOTH.md): запустить и водить пальцем по экрану
     "${SSH[@]}" "python3 ~/naomi/naomi-touchrate ${2:-5}"
+    ;;
+open)
+    "${SSH[@]}" "$RT"' busctl --user call org.naomi.Shell /apps org.naomi.Shell.Apps Open s '"'${2:?имя программы}'"
     ;;
 log)
     "${SSH[@]}" "$RT"' journalctl --user -u naomi-shell --no-pager -o cat -n '"${2:-80}"

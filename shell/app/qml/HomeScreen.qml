@@ -62,11 +62,15 @@ Item {
     Item {
         id: dock
         visible: root.screen === null
+        // по четыре в ряд: первые четыре — нижний ряд, следующие — ряд над ним, слева направо
         readonly property real d: 70
         readonly property real gap: (width - 2 * Theme.margin - 4 * d) / 3
+        readonly property real rowH: d + 12 + 14         // круг и подпись
+        readonly property real rowGap: 22
+        readonly property int rows: Math.ceil(root.apps.length / 4)
         anchors.left: parent.left; anchors.right: parent.right
         anchors.bottom: parent.bottom; anchors.bottomMargin: 36
-        height: d + 12 + 14
+        height: rows * rowH + (rows - 1) * rowGap
         transform: Translate { x: root.shiftX; y: root.shiftY }
         Repeater {
             model: root.apps
@@ -74,8 +78,9 @@ Item {
                 id: btn
                 required property var modelData
                 required property int index
-                x: Theme.margin + index * (dock.d + dock.gap)
-                width: dock.d; height: dock.height
+                x: Theme.margin + (index % 4) * (dock.d + dock.gap)
+                y: dock.height - dock.rowH - Math.floor(index / 4) * (dock.rowH + dock.rowGap)
+                width: dock.d; height: dock.rowH
                 opacity: 1 - 0.45 * flash.level
                 TapFlash { id: flash }
                 Rectangle {

@@ -1,9 +1,9 @@
-# Forked from Alpine: PopkaLinuxNothingPhone, display pacing (120 Hz) patch
+# Forked from Alpine: PopkaLinuxNothingPhone, display pacing (120 Hz) patch, hardware video (V4L2) and AC-3
 maintainer="PopkaLinuxNothingPhone <noreply@example.com>"
 pkgname=qt6-qtwebengine
 pkgver=6.140.0
 _pkgver=${pkgver/_/-}
-pkgrel=112
+pkgrel=113
 # latest commit of 140-based branch of qtwebengine-chromium
 _chromium_commit="55deb2693755df04961dc1ae7322c8aa6094f4fb"
 pkgdesc="Provides support for web applications using the Chromium browser project"
@@ -81,6 +81,7 @@ source="$pkgname-$pkgver.tar.gz::https://github.com/qt/qtwebengine/archive/refs/
 	naomi-0003-idle-tiles-texture.patch
 	naomi-0004-gpu-mips.patch
 	naomi-0005-end-fence.patch
+	naomi-0006-v4l2-video.patch
 
 	0001-06-ppc64.diff
 	032-dawn-platform-ppc64.diff
@@ -973,11 +974,12 @@ c91cbfda8e79b29bd6c54ca16e28db1d2e07df260e1acd0733001482b0edf91654341818d2074b07
 0200d8addbe0d45c1a8d66b3455f8f934e3210e62d3b17dfc3c9d9a7b63dbd2c78fa2d0ed642a6801b0c0da4dd794e30f1716a92135076936803b8e0258c9d76  cr140-musl-prctl.patch
 00808b16483b26b6fe805fe7bef397c9ad5614fd07f45acef95e6420d040578fbc936788798ac1974b437388aa460f6c8e7c261980a881607fb76da343413e30  no-simd-fallback-fix.patch
 f1622e602ba63097563981af18d2efe135ab97c501ccf08bceefa5efac30c5c80dc14c7e8660e571165fc7ef665650e9ea09afa004ae2521845c9f0de55d2305  add-missing-header-for-dev_t.patch
-74a22fdde2eb61568e524ef4b68fc523b468c19b7ed540404cbe032e68bb8951c1ce0a34c1ce867d60e228c5eba870e371dd0dca0c287f6c1d54fc5eee39fac8  naomi-0001-display-pacing.patch
+0df6130b3b80503b8f33a3b5cb478f618869d1abfa15430f491356e786758023a027f83214b8e1308830a073e8a47abbaf651fbf0bb75ed239ffbc73039366c7  naomi-0001-display-pacing.patch
 faa2e29cd5caf22622ad01cb1f30310778ae5674bc2e45e537be68efdad884f51a9bcb4c99419cae45d2f10c31bc6206825687fe91e5b96e3a3bcddb9d5a11fe  naomi-0002-frame-handover.patch
 f0a05f5d56eb89dc885c3756ffc931f58c9973c690a38333c4d4d1655d7cbaa25d2890fe8636128c95508fba05c34abb6753e411d5fc85e7357821052ea515c5  naomi-0003-idle-tiles-texture.patch
 1bff088890633f0e67409b5a256f1706f6854c132c5acbfed036137cd731d893d7b5457c306857b3b573b8963fde23cb9db35e26f766785514ee4300e169b325  naomi-0004-gpu-mips.patch
 8beef97f2d8c115bff7a226be002d70d292e5120f8a171cb1ef7513109951ea0aa02e796afdcf386c070030a6eebf3470ef46d20aa6afb4dfcddece1fb10e404  naomi-0005-end-fence.patch
+1aff9b493a4a0a4db44160c3bdac761204b79da448203d0545c4170eb95535b048fd98a8894e0d8e40b33d945c8e726f121647d72287a36b186e56daaed106ec  naomi-0006-v4l2-video.patch
 63ee1932bd64ad1373ade8f278a597bd0a2df21bc8c1405b55ec83853230a8cd8618efcfc679fb4e7fc71ba281335161bc0e684cebfa6b92edd9684e4406726d  0001-06-ppc64.diff
 97faee8159af430a71d7b6ff4326543b7b2d8a40a10503e17cfaa4409fd0b90e2922d443806c7a57b8ff2863bcddde15d7de6d3575a9aae9aa51fc82180294c9  032-dawn-platform-ppc64.diff
 08405d37340a99e9868dfccb03b2afcb8554e23b5af2e50103052f7a486b7f33ecc419cf3aaf6e622aecd869eac091897d944c95e6bed56cedc2c369e70bfe0a  999-ppc64le-support.diff

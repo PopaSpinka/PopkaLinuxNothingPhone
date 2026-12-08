@@ -77,9 +77,13 @@ public:
     // состояния, от верхнего края (браузер: видео на весь экран, docs/WEB.md, «Видео на весь экран и поворот»).
     // Чья просьба — по pid отправителя на шине; дальше — fullscreenRequested, решает ShellView
     Q_SCRIPTABLE Q_SLOT void Fullscreen(bool on);
+    // org.naomi.Shell /apps Open(имя): открыть программу телефона, как касанием на главном экране (проба с Mac —
+    // tools/phone open). Какие имена можно — решает ShellView
+    Q_SCRIPTABLE Q_SLOT void Open(const QString &app) { emit openRequested(app); }
 
 signals:
     void fullscreenRequested(qint64 pid, bool on);
+    void openRequested(const QString &app);
     void exited(qint64 pid, const QString &app, int exitCode);
     // окно программы стола (Main.qml → Desktop.qml): QWaylandXdgToplevel и QWaylandXdgSurface
     void deskWindow(QObject *toplevel, QObject *xdgSurface);

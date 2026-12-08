@@ -70,7 +70,8 @@ Item {
     property bool hudOn: false              // HUD разработчика — включается в «Настройки» → «Система»
     property date now: new Date()
 
-    readonly property var external: ["web"]   // программы — отдельные процессы: «Браузер» (apps/web, docs/WEB.md)
+    // программы — отдельные процессы: «Браузер» (apps/web, docs/WEB.md)
+    readonly property var external: ["web"]
     // страница открытой программы-страницы («Настройки», экран проекта) — ей жест «назад» (backKind …)
     readonly property var appPage: app === "settings" ? settingsLoader.item : app === "gallery" ? galleryLoader.item
                                  : app === "camera" ? cameraLoader.item : appLoader.item
@@ -175,6 +176,11 @@ Item {
     onAppFullChanged: fitWindow()
     Connections {
         target: naomiApps
+        // открыть по шине (org.naomi.Shell.Apps.Open) — только свои программы телефона
+        function onOpenRequested(name) {
+            if (root.external.includes(name) || ["settings", "gallery", "camera"].includes(name))
+                root.openApp(name)
+        }
         function onFullscreenRequested(pid, on) {
             const f = Object.assign({}, root.fullPids)
             if (on) f[pid] = true

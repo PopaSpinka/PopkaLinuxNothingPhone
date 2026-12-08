@@ -311,7 +311,7 @@ struct StreamService::Shared {
     // рядом могут понадобиться декодеры (у Android есть окна, и он не спит) — кодер оставляет им место
     // (StreamService::setDecodersNear, VenusEncoder::sharedOperatingRate)
     std::atomic<bool> decodersNear{false};
-    // доля кодека, которую назвали другие программы (StreamService::setCodecGuests: PopkaTV), блоков 16 × 16 в секунду
+    // доля кодека, которую назвали другие программы (StreamService::setCodecGuests), блоков 16 × 16 в секунду
     std::atomic<int> codecGuests{0};
     std::string mouse, screen, pad;   // настройки стола — JSON сообщений Mouse, Screen и Pad ("" — стол их ещё не дал)
     uint8_t cursor = stream::CursorArrow;   // форма курсора стола под мышью (Cursor) — с настройками, после Join
@@ -2191,10 +2191,10 @@ void StreamService::Worker::want(bool hevc, int fps, int encodeFps)
 
 // «Скорость работы» кодера: чем она выше, тем быстрее сжатие (docs/STREAM.md, «Кодер: честный замер») — наибольшая,
 // какую драйвер берёт для такого кадра, пока видеокодек больше никому не нужен; рядом могут понадобиться декодеры
-// (decodersNear) — с местом для них («Кодек на всех»); другие программы назвали свою долю (codecGuests: PopkaTV) —
+// (decodersNear) — с местом для них («Кодек на всех»); другие программы назвали свою долю (codecGuests) —
 // без неё. Зритель назвал больше (Want encodeFps) — не меньше его, пока кодек ни с кем не делим; делим — не меньше
 // настоящей частоты стола: иначе нижняя граница съедала место (MacBook 2560 × 1600 просит 120, а это и есть весь кодек —
-// 119; 30.11.2026 PopkaTV и стол на MacBook друг друга не пускали, docs/POPKATV.md). NAOMI_STREAM_RATE — своя (разведка)
+// 119; 30.11.2026 другая программа и стол на MacBook друг друга не пускали). NAOMI_STREAM_RATE — своя (разведка)
 int StreamService::Worker::operatingRate(int width, int height, bool desk) const
 {
     if (const int rate = envInt("NAOMI_STREAM_RATE", 0))

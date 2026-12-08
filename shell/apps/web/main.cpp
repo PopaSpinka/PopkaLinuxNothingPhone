@@ -80,6 +80,8 @@ class PhoneHost : public QObject
     Q_OBJECT
     Q_PROPERTY(QString token MEMBER m_token CONSTANT)
     Q_PROPERTY(QString orientation READ orientation NOTIFY orientationChanged)
+    // видео раскодирует видеоблок (hwVideoOn): YouTube можно VP9, нельзя только AV1 (scripts/youtube-noav1.js)
+    Q_PROPERTY(bool hwVideo READ hwVideo CONSTANT)
 public:
     using QObject::QObject;
     Q_INVOKABLE void keepScreenOn()
@@ -96,6 +98,7 @@ public:
     }
 
     QString orientation() const { return m_orientation; }
+    bool hwVideo() const;
     Q_INVOKABLE void watchOrientation(bool on)
     {
         if (on == m_watching)
@@ -162,6 +165,17 @@ private:
     QString m_orientation = QStringLiteral("unknown");
     bool m_watching = false;
 };
+
+// Видео — видеоблоком телефона (docs/WEB.md, «Аппаратное видео в движке»), пока NAOMI_WEB_HWVIDEO не «0»
+static bool hwVideoOn()
+{
+    return qgetenv("NAOMI_WEB_HWVIDEO") != "0";
+}
+
+bool PhoneHost::hwVideo() const
+{
+    return hwVideoOn();
+}
 
 // язык оболочки («Система» → «Язык», ~/.config/naomi/look.ini): ru | en
 static QString shellLang()
@@ -252,6 +266,25 @@ static void boostFrameThreads()
     }
 }
 
+// Потоки кадров — без очереди (boostFrameThreads), через 1,5 с после запуска и раз в 5 с: новые процессы страниц.
+// Обход списка процессов — в отдельном потоке: в главном он раз в 5 с останавливал касания и кадры на 20–40 мс
+// (запись под рукой владельца, docs/SMOOTH.md, раздел 16)
+static void startBoost(QGuiApplication &app)
+{
+    if (qEnvironmentVariableIsSet("NAOMI_WEB_NO_BOOST"))
+        return;
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    const auto inBackground = [] {
+        if (busy.test_and_set())
+            return;
+        std::thread([] { boostFrameThreads(); busy.clear(); }).detach();
+    };
+    QTimer::singleShot(1500, &app, inBackground);
+    auto *again = new QTimer(&app);
+    QObject::connect(again, &QTimer::timeout, &app, inBackground);
+    again->start(5000);
+}
+
 // Режим приложения: naomi-web --app АДРЕС --name ИМЯ — одна страница во всё окно, без вкладок и связи со столом,
 // свой профиль (~/.local/share/naomi/webapp/ИМЯ): веб-программа своим окном. Вход, клавиши, масштаб — как у браузера.
 static int runApp(QGuiApplication &app, const QString &url, const QString &name)
@@ -323,20 +356,7 @@ static int runPhone(QGuiApplication &app)
         return 1;
     auto *unixSignals = new UnixSignals(&app);
     QObject::connect(unixSignals, &UnixSignals::terminate, &app, &QGuiApplication::quit);
-    if (!qEnvironmentVariableIsSet("NAOMI_WEB_NO_BOOST")) {
-        // Обход списка процессов — в отдельном потоке: в главном он раз в 5 с останавливал касания и кадры на
-        // 20–40 мс (запись под рукой владельца, docs/SMOOTH.md, раздел 16)
-        static std::atomic_flag busy = ATOMIC_FLAG_INIT;
-        const auto inBackground = [] {
-            if (busy.test_and_set())
-                return;
-            std::thread([] { boostFrameThreads(); busy.clear(); }).detach();
-        };
-        QTimer::singleShot(1500, &app, inBackground);
-        auto *again = new QTimer(&app);   // новые вкладки — новые процессы страниц
-        QObject::connect(again, &QTimer::timeout, &app, inBackground);
-        again->start(5000);
-    }
+    startBoost(app);
     return app.exec();
 }
 
@@ -388,9 +408,13 @@ int main(int argc, char **argv)
             qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "127.0.0.1:9222");
         const bool ru = shellLang() == QLatin1String("ru");
         QLocale::setDefault(QLocale(ru ? QStringLiteral("ru_RU") : QStringLiteral("en_US")));
+        // Видеоблок телефона (docs/WEB.md, «Аппаратное видео в движке»): видео раскодирует он, а не процессор —
+        // движок с правкой 0006 (выпуск 113 и новее); старый движок признаки не знает и молча их пропускает.
+        // Выключить — NAOMI_WEB_HWVIDEO=0 в окружении: всё раскодирует процессор, как раньше
+        const QByteArray hwVideo = hwVideoOn() ? ",AcceleratedVideoDecoder,AcceleratedVideoEncoder" : "";
         if (qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS"))
             qputenv("QTWEBENGINE_CHROMIUM_FLAGS", QByteArray("--enable-viewport --touch-events=enabled "
-                                                             "--enable-features=OverlayScrollbar "
+                                                             "--enable-features=OverlayScrollbar") + hwVideo + QByteArray(" "
                                                              // сайтам: указатель — палец, наведения нет (pointer: coarse,
                                                              // hover: none); иначе движок на Linux отвечает «мышь»
                                                              "--blink-settings=primaryPointerType=2,availablePointerTypes=2,"

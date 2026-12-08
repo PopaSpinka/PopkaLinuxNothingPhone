@@ -1,9 +1,10 @@
 // Проба аппаратного раскодировщика (qcom-iris-decoder) по шагам. docs/CAMERA.md, «Видео».
-// Вход — поток H.264 / HEVC в виде Annex-B, где каждый кадр начинается с метки AUD:
+// Вход — поток H.264 / HEVC в виде Annex-B, где каждый кадр начинается с метки AUD, или VP9 в контейнере IVF (-c vp9):
 //   ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -frames 60 -c:v libx264 -bf 0
 //          -bsf:v h264_metadata=aud=insert -f h264 t720.h264
 // Как и enc-probe, пишет шаг в журнал на диске ДО действия (fsync).
-//   dec-probe [-d /dev/video0] [-c h264|hevc] [-w 1280] [-h 720] [-s стоп_после_шага] [-l журнал] [-o кадры.nv12]
+//   ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -frames 60 -c:v libvpx-vp9 -b:v 2M -f ivf t720.ivf
+//   dec-probe [-d /dev/video0] [-c h264|hevc|vp9] [-w 1280] [-h 720] [-s стоп_после_шага] [-l журнал] [-o кадры.nv12]
 //             [-P байт] файл
 // Собрать на телефоне: gcc -O2 -o dec-probe dec-probe.c
 #include <errno.h>
@@ -52,7 +53,7 @@ static double now(void)
 struct buf { void *p; size_t len; };
 static unsigned char *data;
 static size_t dlen, dpos;
-static int is_hevc, pad_to;   // pad_to: дополнить кадр нулями до стольких байт (драйвер поднимет частоту блока)
+static int is_hevc, is_vp9, pad_to;   // pad_to: дополнить кадр нулями до стольких байт (драйвер поднимет частоту блока)
 
 // следующий кадр: от метки AUD до следующей метки AUD
 static size_t next_au(size_t from)
@@ -91,6 +92,7 @@ int main(int argc, char **argv)
     }
     if (optind >= argc) { fprintf(stderr, "нужен файл\n"); return 1; }
     is_hevc = !strcmp(codec, "hevc");
+    is_vp9 = !strcmp(codec, "vp9");
     logfd = open(logp, O_WRONLY | O_CREAT | O_APPEND, 0644);
     int in = open(argv[optind], O_RDONLY);
     struct stat st;
@@ -106,7 +108,7 @@ int main(int argc, char **argv)
     step("формат сжатого входа (OUTPUT) и подписка на события");
     struct v4l2_format fo = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE };
     fo.fmt.pix_mp.width = w; fo.fmt.pix_mp.height = h;
-    fo.fmt.pix_mp.pixelformat = is_hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+    fo.fmt.pix_mp.pixelformat = is_vp9 ? V4L2_PIX_FMT_VP9 : is_hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
     fo.fmt.pix_mp.num_planes = 1;
     if (ioctl(fd, VIDIOC_S_FMT, &fo) < 0) { say("   S_FMT: %s", strerror(errno)); return 1; }
     say("   буфер входа %u байт", fo.fmt.pix_mp.plane_fmt[0].sizeimage);
@@ -141,10 +143,21 @@ int main(int argc, char **argv)
     long outbytes = 0;
     for (;;) {
         while (nfree > 0 && dpos < dlen) {
-            size_t e = next_au(dpos), n = e - dpos;
+            size_t start = dpos, e, n;
+            if (is_vp9) {                        // IVF: заголовок файла 32 байта, у кадра — 4 байта длины и 8 — время
+                if (dpos == 0) dpos = 32;
+                if (dpos + 12 > dlen) { dpos = dlen; break; }
+                n = data[dpos] | data[dpos + 1] << 8 | data[dpos + 2] << 16 | (size_t)data[dpos + 3] << 24;
+                start = dpos + 12;
+                e = start + n > dlen ? dlen : start + n;
+                n = e - start;
+            } else {
+                e = next_au(dpos);
+                n = e - dpos;
+            }
             int i = free_out[--nfree];
             if (n > bo[i].len) { say("   кадр %zu больше буфера", n); return 1; }
-            memcpy(bo[i].p, data + dpos, n);
+            memcpy(bo[i].p, data + start, n);
             size_t used = n;
             if (pad_to > (int)n && (size_t)pad_to <= bo[i].len) { memset((char *)bo[i].p + n, 0, pad_to - n); used = pad_to; }
             struct v4l2_plane pl = { .bytesused = used, .length = bo[i].len };

@@ -108,7 +108,7 @@ int main(int argc, char **argv)
     FilesService files;            // «Файлы» рабочего стола (docs/FILES.md)
     PreviewService preview;        // «Просмотр» стола: фото и видео (docs/DESKTOP.md, «Просмотр»)
     WebLink web;                   // связь стола с «Браузером» (docs/WEB.md)
-    CodecGuests codecGuests;       // гости видеокодека (PopkaTV): кодер стола оставляет им место
+    CodecGuests codecGuests;       // гости видеокодека: кодер стола оставляет им место
     TermLink term;                 // «Терминал» стола: вкладки и служба naomi-term (docs/TERMINAL.md)
     ForceQuit force(&apps, &term); // «закрыть принудительно» меню N стола (docs/DESKTOP.md)
     qmlRegisterType<FilesModel>("Naomi.Files", 1, 0, "FilesModel");
@@ -258,7 +258,7 @@ int main(int argc, char **argv)
     QObject::connect(&android, &AndroidApps::stateChanged, &app, decodersNear);
     QObject::connect(&android, &AndroidApps::asleepChanged, &app, decodersNear);
     QObject::connect(&android, &AndroidApps::frozenChanged, &app, decodersNear);
-    // Гости кодека (PopkaTV — docs/POPKATV.md) сами называют свою долю: кодер стола оставляет её свободной
+    // Гости кодека сами называют свою долю: кодер стола оставляет её свободной
     QObject::connect(&codecGuests, &CodecGuests::loadChanged, &app,
                      [&streamService](int load) { streamService.setCodecGuests(load); });
     if (trace)

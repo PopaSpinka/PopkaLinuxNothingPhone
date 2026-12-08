@@ -2,6 +2,8 @@
 # (запускает её оболочка: app_launcher). Движок — Qt WebEngine системы (Chromium 134); полосу рисует стол.
 add_executable(naomi-web main.cpp web_bridge.cpp web_bridge.h web_store.cpp web_store.h web_filter.cpp web_filter.h
     ${CMAKE_SOURCE_DIR}/app/unix_signals.cpp ${CMAKE_SOURCE_DIR}/app/unix_signals.h)
+# своё только для телефона владельца (папка private/, в выпуск не идёт); без неё — как есть
+include(${CMAKE_CURRENT_SOURCE_DIR}/private/private.cmake OPTIONAL)
 # заголовков Qt WebEngine в среде сборки нет — связываем с библиотеками системы напрямую (main.cpp); три заголовка
 # API перехватчика запросов — в third_party (README.md там)
 # На телефоне (Nura) заголовки есть (qt6-qtwebengine-dev) — берём их, third_party не нужен
@@ -28,3 +30,8 @@ add_custom_target(naomi-web-qml ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/newtab
             $<TARGET_FILE_DIR:naomi-web>/newtab
     DEPENDS naomi-web)
+
+if(NAOMI_PRIVATE_QML)
+    add_custom_command(TARGET naomi-web-qml POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${NAOMI_PRIVATE_QML} $<TARGET_FILE_DIR:naomi-web>/qml)
+endif()

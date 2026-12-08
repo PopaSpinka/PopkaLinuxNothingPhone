@@ -25,6 +25,9 @@ ALLOW = [
     'docs/LANG.md', 'docs/PORT.md', 'docs/SETTINGS.md', 'docs/SMOOTH.md', 'docs/STATUS.md', 'docs/SYSTEM.md',
     'docs/UPDATE.md', 'docs/RELEASE.md', 'docs/WEB.md', 'docs/WATCH.md', 'docs/screens/*',
 ]
+# Внутри разрешённого — что всё равно не идёт: своё только для телефона владельца (shell/apps/web/private;
+# программа собирается и без этой папки)
+DENY = ['shell/apps/web/private/**']
 SKIP_NAMES = {'.DS_Store'}
 UPSTREAM = 'device/webengine/aport/'   # рецепт Alpine как есть (docs/WEB.md): почты авторов правок — не наши
 # Публичный адрес автора в импортированных патчах spacewar-pmos.
@@ -59,6 +62,8 @@ MAIL_OK = ('@users.noreply.github.com', 'noreply@anthropic.com', '@nothing.local
 
 
 def allowed(rel):
+    if any(rel.startswith(p[:-2]) for p in DENY):
+        return False
     for pat in ALLOW:
         if pat.endswith('/**'):
             if rel.startswith(pat[:-2]):

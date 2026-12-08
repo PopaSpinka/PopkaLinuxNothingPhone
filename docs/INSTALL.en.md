@@ -253,7 +253,7 @@ Check with `tools/libcamera status`. To build it yourself: `tools/libcamera buil
 in [CAMERA.md](CAMERA.md) (Russian).
 
 **Browser engine at 120 Hz.** The browser runs on the system's Qt WebEngine, but smooth scrolling needs our build
-of it. Put the two `qt6-qtwebengine-…-6.140.0-r112.apk` packages into `images/webengine/`, then:
+of it. Put the two `qt6-qtwebengine-…-6.140.0-r113.apk` packages into `images/webengine/`, then:
 
 ```bash
 tools/webengine install
@@ -317,7 +317,7 @@ tools/phone build && tools/phone run
   50 seconds with Qt 6.12.1 and the system's libcamera and engine. On December 7, 2026 I went the same way on my own phone when it
   moved to Qt 6.12.1: a twin with compilers from the repository, a build, a run. It works.
 - Step 9: all three packages are on my phone. A trial install on a copy of today's system showed that the
-  dependencies resolve. The `r112` engine is built for Qt 6.12.1 and runs on my phone (December 7, 2026).
+  dependencies resolve. The `r113` engine (Qt 6.12.1, hardware video decoding) runs on my phone (December 8, 2026).
 
 ## Going back to Android
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.7.0 — December 8, 2026
+
+**Video decoded by the phone's video hardware.** The browser engine now decodes video with the phone's hardware
+decoder, so YouTube plays at 1080p by default with little CPU load.
+
+To update a phone that runs v0.6.1: update the repository, `tools/phone build`, `tools/phone install`, then put the
+two attached `qt6-qtwebengine-…-6.140.0-r113.apk` packages into `images/webengine/` and run
+`tools/webengine install`. The kernel and libcamera packages are the same as in v0.6.0 and v0.6.1.
+
+- **Browser engine `r113`** (`docs/WEB.md`, Russian): video is decoded by the phone's video hardware (V4L2). Tested
+  with YouTube's VP9: 1080p60 takes about 11 % of the CPU, down from about 20 % for 720p60 H.264 in software, with 1
+  dropped frame in 1758. The hardware also takes H.264 (not measured separately). YouTube is offered VP9 instead of
+  AV1, which the hardware cannot decode. AC-3/E-AC-3 audio is now reported as supported (not tested with a real
+  file). HEVC is not supported yet: Chromium 140 has no HEVC path for this kind of
+  decoder. Set `NAOMI_WEB_HWVIDEO=0` to go back to software decoding.
+- YouTube in the browser starts at 1080p (or the best quality below it) instead of the size-based
+  choice of the player.
+- Home screen: apps are laid out four per row; a fifth would start a second row above the first.
+
 ## v0.6.1 — December 7, 2026
 
 **The browser engine is rebuilt for Qt 6.12.1, and the Update button no longer breaks on a new Qt.** Nura moved to
