@@ -10,6 +10,7 @@
 // Под строкой планшета — яркость его экрана: шкала и «АВТО» (просьба пользователя, 21 ноября 2026).
 import QtQuick
 import Naomi.Desk
+import Naomi.Ui as Ui
 
 Item {
     id: pop
@@ -59,20 +60,21 @@ Item {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         cursorShape: pressed && pressedButtons & Qt.LeftButton ? Qt.ClosedHandCursor : Qt.ArrowCursor
-        property point grab            // от левого верха окна до мыши при нажатии
+        property real grabX: 0         // от левого верха окна до мыши при нажатии
+        property real grabY: 0
         property bool dragging: false
         onPressed: (m) => {
             dragging = m.button === Qt.LeftButton && pop.area !== null
             if (!dragging)
                 return
             const p = mapToItem(pop.area, m.x, m.y), o = pop.mapToItem(pop.area, 0, 0)
-            grab = Qt.point(p.x - o.x, p.y - o.y)
+            grabX = p.x - o.x; grabY = p.y - o.y
         }
         onPositionChanged: (m) => {
             if (!dragging)
                 return
             const p = mapToItem(pop.area, m.x, m.y)
-            pop.movedTo(p.x - grab.x, p.y - grab.y)
+            pop.movedTo(p.x - grabX, p.y - grabY)
         }
         onReleased: dragging = false
         onCanceled: dragging = false
@@ -87,7 +89,7 @@ Item {
     readonly property bool ready: now.fps !== undefined
     readonly property string dimC: "" + DeskStyle.dim
     function n0(v) { return v === undefined ? "–" : Math.round(v).toString() }
-    function n1(v) { return v === undefined ? "–" : v.toFixed(1).replace(".", ",") }
+    function n1(v) { return v === undefined ? "–" : Ui.Lang.num(v, 1) }
     function u(s) { return ' <font color="' + dimC + '">' + s + '</font>' }    // единица — через пробел
     function deg(s) { return '<font color="' + dimC + '">°' + s + '</font>' }  // градусы — вплотную к числу
     function tint(s, c) { return '<font color="' + c + '">' + s + '</font>' }
@@ -96,21 +98,21 @@ Item {
                                     : now.hot ? "" + DeskStyle.bad : now.skin > 34 ? "" + DeskStyle.amber : "" + DeskStyle.text
     readonly property string androidText: {
         if (androidState !== "on")
-            return tint(androidState === "starting" ? "включается" : "выключен", "" + DeskStyle.muted)
+            return tint(androidState === "starting" ? Ui.Lang.t("включается", "starting") : Ui.Lang.t("выключен", "off"), "" + DeskStyle.muted)
         if (androidFrozen)
-            return tint("заморожен", "" + DeskStyle.muted)
+            return tint(Ui.Lang.t("заморожен", "frozen"), "" + DeskStyle.muted)
         if (androidAsleep)
-            return tint("спит", "" + DeskStyle.muted)
-        const w = androidWindows, m = w % 10, h = w % 100
-        const word = m === 1 && h !== 11 ? "окно" : m >= 2 && m <= 4 && (h < 12 || h > 14) ? "окна" : "окон"
-        return w + u(word + " ·") + " " + n0(now.android) + u("% ·") + " " + n1(now.androidGb) + u("ГБ")
+            return tint(Ui.Lang.t("спит", "asleep"), "" + DeskStyle.muted)
+        const w = androidWindows
+        const word = Ui.Lang.n(w, "окно", "окна", "окон", "window", "windows")
+        return w + u(word + " ·") + " " + n0(now.android) + u("% ·") + " " + n1(now.androidGb) + u(Ui.Lang.t("ГБ", "GB"))
     }
 
     Plate {
         x: 16; y: 14
         width: 316
         num: "04"
-        title: "СИСТЕМА"
+        title: Ui.Lang.t("СИСТЕМА", "SYSTEM")
         reserve: 142
     }
     NButton {   // переключатель вида — в шильдике
@@ -119,7 +121,7 @@ Item {
         fontSize: 12
         letterSpacing: 12 * 0.08
         centered: true
-        text: "Монитор"
+        text: Ui.Lang.t("Монитор", "Monitor")
         tone: pop.view === "monitor" ? "on" : "off"
         onClicked: pop.view = "monitor"
     }
@@ -129,7 +131,7 @@ Item {
         fontSize: 12
         letterSpacing: 12 * 0.08
         centered: true
-        text: "Экраны"
+        text: Ui.Lang.t("Экраны", "Screens")
         tone: pop.view === "screens" ? "on" : "off"
         onClicked: pop.view = "screens"
     }
@@ -196,10 +198,10 @@ Item {
         visible: pop.view === "monitor"
         Lane {
             first: true
-            cap: "Кадры"
-            capNote: !pop.ready ? "" : pop.missed > 0 ? "· пропусков " + pop.missed : "· без пропусков"
+            cap: Ui.Lang.t("Кадры", "Frames")
+            capNote: !pop.ready ? "" : pop.missed > 0 ? Ui.Lang.t("· пропусков ", "· missed ") + pop.missed : Ui.Lang.t("· без пропусков", "· none missed")
             capTone: pop.missed > 0 ? DeskStyle.bad : DeskStyle.good
-            val: pop.n0(pop.now.fps) + pop.u("к/с ·") + " " + pop.n1(pop.now.frameMs) + pop.u("мс")
+            val: pop.n0(pop.now.fps) + pop.u(Ui.Lang.t("к/с ·", "fps ·")) + " " + pop.n1(pop.now.frameMs) + pop.u(Ui.Lang.t("мс", "ms"))
             kind: 0
             hi: 30
             limit: pop.ready && pop.now.hz > 0 ? 1000 / pop.now.hz : -1   // кадр дольше — не успевает к обновлению монитора
@@ -207,24 +209,24 @@ Item {
             marks: 2
         }
         Lane {
-            cap: "Процессор"
-            val: pop.n0(pop.now.cpu) + pop.u("% · гл.") + " " + pop.n0(pop.now.prime)
+            cap: Ui.Lang.t("Процессор", "Processor")
+            val: pop.n0(pop.now.cpu) + pop.u(Ui.Lang.t("% · гл.", "% · prime")) + " " + pop.n0(pop.now.prime)
             kind: 1
         }
         Lane {
-            cap: "Видеочип"
-            val: pop.n0(pop.now.gpu) + pop.u("% ·") + " " + pop.n0(pop.now.gpuMhz) + pop.u("МГц")
+            cap: Ui.Lang.t("Видеочип", "GPU")
+            val: pop.n0(pop.now.gpu) + pop.u("% ·") + " " + pop.n0(pop.now.gpuMhz) + pop.u(Ui.Lang.t("МГц", "MHz"))
             kind: 2
         }
         Lane {
-            cap: "Память · диск"
-            val: pop.n1(pop.now.memGb) + pop.u("ГБ ·") + " " + pop.n0(pop.now.diskMb) + pop.u("МБ/с")
+            cap: Ui.Lang.t("Память · диск", "Memory · disk")
+            val: pop.n1(pop.now.memGb) + pop.u(Ui.Lang.t("ГБ ·", "GB ·")) + " " + pop.n0(pop.now.diskMb) + pop.u(Ui.Lang.t("МБ/с", "MB/s"))
             kind: 3
             hi: 130
         }
         Lane {
-            cap: "Тепло"
-            val: pop.tint(pop.n1(pop.now.skin), pop.tempC) + pop.deg(" корпус ·") + " " + pop.n0(pop.now.chip) + pop.deg(" чип")
+            cap: Ui.Lang.t("Тепло", "Heat")
+            val: pop.tint(pop.n1(pop.now.skin), pop.tempC) + pop.deg(Ui.Lang.t(" корпус ·", " case ·")) + " " + pop.n0(pop.now.chip) + pop.deg(Ui.Lang.t(" чип", " chip"))
             kind: 4
             hi: 40; lo: 28
             tone: DeskStyle.amber
@@ -249,11 +251,11 @@ Item {
     }
     Foot {
         x: 16
-        text: pop.ready ? pop.now.width + "×" + pop.now.height + " · " + pop.now.hz + " Гц" : ""
+        text: pop.ready ? pop.now.width + "×" + pop.now.height + " · " + pop.now.hz + Ui.Lang.t(" Гц", " Hz") : ""
     }
     Foot {
         x: 332 - implicitWidth
-        text: (pop.route === "wifi" ? "Wi-Fi" : pop.route === "cable" ? "кабель" : "") + " · " + (pop.mbps < 10 ? pop.n1(pop.mbps) : pop.n0(pop.mbps)) + " Мбит/с"
+        text: (pop.route === "wifi" ? "Wi-Fi" : pop.route === "cable" ? Ui.Lang.t("кабель", "cable") : "") + " · " + (pop.mbps < 10 ? pop.n1(pop.mbps) : pop.n0(pop.mbps)) + Ui.Lang.t(" Мбит/с", " Mbps")
     }
 
     // ---------- экраны (docs/SCREENS.md): строка на экран — грань по состоянию (бирюза — показывает стол, серая —
@@ -288,7 +290,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     textFormat: Text.StyledText
-                    text: (row.scr.title || "") + (row.standby ? " <font color=\"" + DeskStyle.muted + "\">· спит</font>" : "")
+                    text: (row.scr.title || "") + (row.standby ? " <font color=\"" + DeskStyle.muted + "\">· " + Ui.Lang.t("спит", "asleep") + "</font>" : "")
                     color: row.offline ? DeskStyle.muted : DeskStyle.text
                     font.family: DeskStyle.sans
                     font.pixelSize: 15
@@ -303,7 +305,9 @@ Item {
                     border.color: DeskStyle.amberA(DeskStyle.line)
                     opacity: row.offline ? 0.45 : 1
                     Repeater {
-                        model: [{ t: "НЕТ", x: 0, w: 44 }, { t: "СТОЛ", x: 44, w: 52 }, { t: "ГЛАВНЫЙ", x: 96, w: 76 }]
+                        // ширины — под слова: английские другой длины, сумма та же (172)
+                        model: Ui.Lang.en ? [{ t: "OFF", x: 0, w: 42 }, { t: "DESKTOP", x: 42, w: 76 }, { t: "MAIN", x: 118, w: 54 }]
+                                          : [{ t: "НЕТ", x: 0, w: 44 }, { t: "СТОЛ", x: 44, w: 52 }, { t: "ГЛАВНЫЙ", x: 96, w: 76 }]
                         delegate: Item {
                             id: cell
                             required property int index
@@ -375,7 +379,7 @@ Item {
                         fontSize: 12
                         letterSpacing: 12 * 0.08
                         centered: true
-                        text: "Авто"
+                        text: Ui.Lang.t("Авто", "Auto")
                         tone: row.scr.lightAuto ? "on" : "off"
                         onClicked: naomiStream.setScreenLight(row.scr.id, !row.scr.lightAuto, row.scr.lightLevel || 60)
                     }
@@ -386,7 +390,7 @@ Item {
         Item { width: 1; height: 10 }
         NButton {   // выключатель стола — как «закрыть сессию»: стол уходит со всех экранов, на них заставка
             width: 316
-            text: "Рабочий стол"
+            text: Ui.Lang.t("Рабочий стол", "Desktop")
             tone: naomiStream.enabled ? "on" : "off"
             onClicked: naomiStream.enabled = !naomiStream.enabled
             Text {
@@ -394,7 +398,7 @@ Item {
                 y: parent.dy
                 height: parent.height
                 verticalAlignment: Text.AlignVCenter
-                text: naomiStream.enabled ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН"
+                text: naomiStream.enabled ? Ui.Lang.t("ВКЛЮЧЁН", "ON") : Ui.Lang.t("ВЫКЛЮЧЕН", "OFF")
                 color: parent.ink
                 font.family: DeskStyle.mono
                 font.pixelSize: 12
@@ -410,8 +414,9 @@ Item {
             font.family: DeskStyle.mono
             font.pixelSize: 12
             font.letterSpacing: 0.5
-            text: pop.mainNow ? "Главный задаёт форму стола, сейчас " + pop.mainNow.aspect + ". Остальные показывают его с полями."
-                              : "Стол не показывает ни один экран."
+            text: pop.mainNow ? Ui.Lang.t("Главный задаёт форму стола, сейчас ", "The main screen sets the desktop shape, now ") + pop.mainNow.aspect
+                                + Ui.Lang.t(". Остальные показывают его с полями.", ". The others show it with bars.")
+                              : Ui.Lang.t("Стол не показывает ни один экран.", "No screen is showing the desktop.")
         }
     }
 }

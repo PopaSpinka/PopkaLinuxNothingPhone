@@ -89,6 +89,8 @@ private:
     QString m_pendingNew;               // подключение, созданное этим Connect: при неверном пароле — удалить
     QTimer m_scanDone;                  // пересобрать список не чаще раза в 0,5 с
     QElapsedTimer m_listWanted;         // с последнего Scan()
+    bool m_powerBusy = false;
+    bool m_powerPending = false;
     QSet<QString> m_holders;            // кто держит радио без сна (имена на шине)
     QDBusServiceWatcher m_holdWatch;    // ушёл с шины (и упал) — отпустить за него
 };

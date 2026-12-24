@@ -275,7 +275,7 @@ QString FilesService::wallpaper() const
     if (name == "-")
         return {};
     if (name.isEmpty())   // не выбирали в «Настройках» — та, что стоит
-        return deskDir() + "/wallpaper.jpg";
+        return QFileInfo::exists(deskDir() + "/wallpaper.jpg") ? deskDir() + "/wallpaper.jpg" : QString();
     return wallDir() + "/" + name;
 }
 

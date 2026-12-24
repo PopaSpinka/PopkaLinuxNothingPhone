@@ -1,18 +1,6 @@
-// «Настройки» рабочего стола (docs/DESKTOP.md, «Настройки»): открываются шестерёнкой в меню N. Окно НаомиОС с одним
-// крестиком (свои программы НаомиОС: свернуть — нечего), слева разделы — «Экран» и под ним
-// «Обои» и «Без дока», «Мышь» и под ней «Подробно», «Трекпад» (22 ноября 2026 — карточки, вариант 04 из десяти; touch,
-// trackpad.conf стола, по нему трекпад ведёт приставка — сообщение Pad), «Батарея» и под ней «Здоровье», «Геймпад»,
-// справа открытый. Вид
-// выбран пользователем 17 ноября 2026 из макетов (вариант 10, «Подробно» — из 9; «Экран» — свой макет того же дня;
-// «Батарея» — 21 ноября, вариант 08 «Заряд и тепло»; её ведёт naomid, объект Charge; «Геймпад» — 21 ноября, что делать,
-// когда его берут со станции и ставят: pad, gamepad.conf стола). Значения мыши — cfg (mouse.conf стола),
-// экрана — screen (screen.conf, Desktop.qml); курсор, колесо, размер стола, частоту монитора и экран без дока по ним
-// ведёт приставка (сообщения Mouse и Screen).
-// Разделы слева — «Шкала» (NavScale; 21 ноября 2026, вариант 08 из десяти). Черту между ними и разделом тянут мышью —
-// панель шире или уже, раздел справа той же ширины (окно растёт вправо). Высоту окна задаёт пользователь — тянет за
-// нижний край (просьба того же дня); раздел выше окна крутится колесом или полосой «Нить» справа. Ширина панели и
-// высота помнятся в windows.conf (категория settings).
+// Настройки стола Nura. Экран, обои, без дока, мышь, геймпад.
 import QtQuick
+import Naomi.Ui as Ui
 import QtCore
 import ".."
 
@@ -22,9 +10,8 @@ DeskWindow {
     property var cfg                         // Settings мыши (Desktop.qml)
     property var screen                      // Settings экрана (Desktop.qml)
     property var pad                         // Settings геймпада (Desktop.qml)
-    property var touch                       // Settings трекпада (Desktop.qml)
     property Item desk
-    property string page: "screen"           // screen, wall, lock, mouse, more, touch, battery, health, pad
+    property string page: "screen"           // screen, wall, lock, mouse, more, pad
     // панель слева: ширина — от sideMin до sideMax, раздел справа всегда pageW (как было: окно 880 при панели 170)
     readonly property int sideMin: 140
     readonly property int sideMax: 340
@@ -48,7 +35,7 @@ DeskWindow {
         x: 22
         height: sw.barH
         verticalAlignment: Text.AlignVCenter
-        text: "НАСТРОЙКИ"
+        text: Ui.Lang.t("НАСТРОЙКИ", "SETTINGS")
         font.family: DeskStyle.mono
         font.pixelSize: DeskStyle.caps
         font.weight: Font.Medium
@@ -59,9 +46,9 @@ DeskWindow {
     // ---------- наборы и подписи (общие для «Мыши» и «Подробно») ----------
     // «Обычно» — как было до настроек (приставка без сообщения Mouse ведёт себя так же)
     readonly property var presets: [
-        { id: "tochno", name: "Точно", speed: 35, lines: 2, soft: 100, smooth: true, accel: 0, wheelAccel: false },
-        { id: "obychno", name: "Обычно", speed: 50, lines: 3, soft: 130, smooth: true, accel: 1, wheelAccel: false },
-        { id: "bystro", name: "Быстро", speed: 70, lines: 5, soft: 200, smooth: true, accel: 2, wheelAccel: true }]
+        { id: "tochno", name: Ui.Lang.t("Точно", "Precise"), speed: 35, lines: 2, soft: 100, smooth: true, accel: 0, wheelAccel: false },
+        { id: "obychno", name: Ui.Lang.t("Обычно", "Normal"), speed: 50, lines: 3, soft: 130, smooth: true, accel: 1, wheelAccel: false },
+        { id: "bystro", name: Ui.Lang.t("Быстро", "Fast"), speed: 70, lines: 5, soft: 200, smooth: true, accel: 2, wheelAccel: true }]
     readonly property string preset: {
         const c = cfg
         for (const p of presets)
@@ -70,7 +57,7 @@ DeskWindow {
                 return p.id
         return "svoe"
     }
-    readonly property string presetName: preset === "svoe" ? "Своё" : presets.find(p => p.id === preset).name
+    readonly property string presetName: preset === "svoe" ? Ui.Lang.t("Своё", "Custom") : presets.find(p => p.id === preset).name
     function applyPreset(id) {
         const p = presets.find(o => o.id === id)
         if (!p)
@@ -79,21 +66,29 @@ DeskWindow {
         cfg.smooth = p.smooth; cfg.accel = p.accel; cfg.wheelAccel = p.wheelAccel
     }
     function presetLines(p) {
-        return [p.speed + " % · " + p.lines + " стр", "мягкость " + p.soft + " мс",
-                p.accel === 0 ? "без ускорения" : p.accel === 1 ? "ускорение мягкое" : "сильное + разгон"]
+        return [p.speed + Ui.Lang.t(" % · ", "% · ") + p.lines + Ui.Lang.t(" стр", " lines"),
+                Ui.Lang.t("мягкость ", "softness ") + p.soft + Ui.Lang.t(" мс", " ms"),
+                p.accel === 0 ? Ui.Lang.t("без ускорения", "no acceleration") : p.accel === 1 ? Ui.Lang.t("ускорение мягкое", "soft acceleration")
+                              : Ui.Lang.t("сильное + разгон", "strong + boost")]
     }
     function linesWord(n) {
-        const m = n % 10, h = n % 100
-        return h > 10 && h < 20 ? "строк" : m === 1 ? "строка" : m > 1 && m < 5 ? "строки" : "строк"
+        return Ui.Lang.n(n, "строка", "строки", "строк", "line", "lines")
     }
-    function softWord(ms) { return ms < 110 ? "почти сразу" : ms <= 220 ? "мягко" : "очень плавно" }
-    function accelName(a) { return a === 0 ? "без ускорения" : a === 1 ? "ускорение мягкое" : "ускорение сильное" }
+    function softWord(ms) {
+        return ms < 110 ? Ui.Lang.t("почти сразу", "almost instant") : ms <= 220 ? Ui.Lang.t("мягко", "soft") : Ui.Lang.t("очень плавно", "very smooth")
+    }
+    function accelName(a) {
+        return a === 0 ? Ui.Lang.t("без ускорения", "no acceleration") : a === 1 ? Ui.Lang.t("ускорение мягкое", "soft acceleration")
+                       : Ui.Lang.t("ускорение сильное", "strong acceleration")
+    }
     function accelWord(a) {
-        return a === 0 ? "выкл: курсор идёт ровно за рукой" : a === 1 ? "мягкое: быстрое движение уносит дальше"
-                       : "сильное: рывок рукой — через весь стол"
+        return a === 0 ? Ui.Lang.t("выкл: курсор идёт ровно за рукой", "off: the cursor follows the hand exactly")
+             : a === 1 ? Ui.Lang.t("мягкое: быстрое движение уносит дальше", "soft: a fast move carries farther")
+             : Ui.Lang.t("сильное: рывок рукой — через весь стол", "strong: one flick crosses the whole desktop")
     }
     function hint() {
-        return cfg.natural ? "колесо к себе — страница вверх, как пальцем по экрану" : "колесо к себе — страница вниз"
+        return cfg.natural ? Ui.Lang.t("колесо к себе — страница вверх, как пальцем по экрану", "wheel toward you — the page goes up, like a finger on a screen")
+                           : Ui.Lang.t("колесо к себе — страница вниз", "wheel toward you — the page goes down")
     }
     // как у приставки (pi/dock/input.cpp, main.cpp): ускорение от скорости руки (отсчётов мыши в мс) и множитель скорости
     function gain(v, accel) {
@@ -121,21 +116,25 @@ DeskWindow {
     readonly property bool docked: naomiStream.connected && naomiStream.viewers.indexOf("pi") >= 0
     readonly property var sizes: [1280, 1440, 1600, 1800, 2048]
     readonly property var sharpShare: [0.75, 0.84375, 0.9375, 1]
-    readonly property var sharpNames: ["Лёгкая", "Средняя", "Чёткая", "Родная"]
+    readonly property var sharpNames: [Ui.Lang.t("Лёгкая", "Light"), Ui.Lang.t("Средняя", "Medium"), Ui.Lang.t("Чёткая", "Sharp"),
+                                       Ui.Lang.t("Родная", "Native")]
     function deskH(w) { return Math.max(720, Math.min(1280, Math.round(w * monitor.h / monitor.w / 4) * 4)) }
     function frameOf(sharp) { return Math.min(2560, Math.round(monitor.w * sharpShare[sharp])) }
     function sharpOk(w, sharp) { const k = frameOf(sharp) / w; return k >= 1 && k <= 2 }
     function scaleOf(w, sharp) { return Math.min(Math.max(1, Math.min(2, frameOf(sharp) / w)), 1600 / deskH(w)) }
     function frameSize(w, sharp) {   // как у телефона (StreamService::Worker::resizeDesktop): чётные
-        const k = Math.round(scaleOf(w, sharp) * 1000) / 1000
+        // кодеру Iris годится только ширина, кратная 256: служба берёт ближайшую (1920 и 2160 → 2048, 2400 → 2304)
+        const want = Math.round(w * Math.round(scaleOf(w, sharp) * 1000) / 1000)
+        const snapped = Math.max(1280, Math.min(2560, Math.floor((want + 128) / 256) * 256))
+        const k = Math.max(1000, Math.min(2000, Math.round(snapped * 1000 / w))) / 1000
         return [Math.round(w * k / 2) * 2, Math.round(deskH(w) * k / 2) * 2]
     }
     function pct(w) { return Math.round(monitor.w / w * 100) }
-    function comma(v, digits) { return (+v.toFixed(digits)).toString().replace(".", ",") }
-    // замер 15 ноября 2026 (docs/PI.md, «Размер и масштаб»): стол 1600 точек, монитор 75 Гц, кабель USB 2 — по ширине кадра
+    function comma(v, digits) { const s = (+v.toFixed(digits)).toString(); return Ui.Lang.en ? s : s.replace(".", ",") }
+    // замер 14 декабря 2026 на Nothing Phone (1) (docs/DESKTOP.md, «Задержка и пропуски по кабелю»): стол 1600 точек,
+    // монитор 75 Гц, кабель — по ширине кадра. Листание браузера и кадр 2304 на этом телефоне не мерены
     readonly property var measured: ({
-        1920: { scroll: 84, enc: "7", lat: "38,5" }, 2160: { scroll: 83, enc: "8,3", lat: "40,0" },
-        2400: { scroll: 81, enc: "10", lat: "41,8" }, 2560: { scroll: 73, enc: "10,8", lat: "41,1" } })
+        2048: { enc: Ui.Lang.num(8.8, 1), lat: "34" }, 2560: { enc: "13", lat: Ui.Lang.num(48.5, 1) } })
     // частоты монитора — целыми, без повторов (59,95 и 60,00 — одна); кино-режимы ниже 48 — прочь
     readonly property var rates: {
         const out = []
@@ -147,12 +146,13 @@ DeskWindow {
         return out.length ? out.sort((a, b) => a - b) : [60]
     }
     function hzWord(hz) {
-        return hz <= 60 ? "браузер рисует 60 к/с — с 60 Гц листание и видео ровные"
-                        : "курсор и окна глаже, но браузер рисует 60 к/с — часть обновлений повтор"
+        return hz <= 60 ? Ui.Lang.t("браузер рисует 60 к/с — с 60 Гц листание и видео ровные", "the browser draws 60 fps — at 60 Hz scrolling and video are even")
+                        : Ui.Lang.t("курсор и окна глаже, но браузер рисует 60 к/с — часть обновлений повтор", "cursor and windows are smoother, but the browser draws 60 fps — some refreshes repeat")
     }
-    function minutesWord(s) { return s >= 3600 ? s / 3600 + " ч" : s / 60 + " мин" }
+    function minutesWord(s) { return s >= 3600 ? s / 3600 + Ui.Lang.t(" ч", " h") : s / 60 + Ui.Lang.t(" мин", " min") }
     function sleepWord(s, dim) {   // без дока, без дела: сон или приглушение
-        return s === 0 ? (dim ? "не тускнеет" : "не спит") : (dim ? "тусклее через " : "сон через ") + minutesWord(s)
+        return s === 0 ? (dim ? Ui.Lang.t("не тускнеет", "never dims") : Ui.Lang.t("не спит", "never sleeps"))
+                       : (dim ? Ui.Lang.t("тусклее через ", "dims after ") : Ui.Lang.t("сон через ", "sleeps after ")) + minutesWord(s)
     }
 
     // ---------- разделы ----------
@@ -160,11 +160,9 @@ DeskWindow {
     // если в раздел зашли раньше). Было — все пять при открытии окна: 111 мс в потоке интерфейса, стол стоял (прогон
     // стола 19 ноября 2026, docs/DESKTOP.md, «Прогон стола»)
     readonly property var loaders: ({ screen: screenLoad, wall: wallLoad, lock: lockLoad, mouse: mouseLoad, more: moreLoad,
-                                      touch: touchLoad, battery: batteryLoad, health: healthLoad, pad: padLoad })
+                                      pad: padLoad })
     readonly property var pageFiles: ({ screen: "ScreenPage.qml", wall: "WallPage.qml", lock: "LockPage.qml",
-                                        mouse: "MousePage.qml", more: "MouseMorePage.qml", touch: "TrackpadPage.qml",
-                                        battery: "BatteryPage.qml",
-                                        health: "HealthPage.qml", pad: "GamepadPage.qml" })
+                                        mouse: "MousePage.qml", more: "MouseMorePage.qml", pad: "GamepadPage.qml" })
     readonly property Item current: loaders[page] ? loaders[page].item : null
     property var loaded: ({})
     property int loadedCount: 0
@@ -182,7 +180,7 @@ DeskWindow {
     Component.onCompleted: loadPage(page)
     Timer {   // остальные разделы — когда окно появилось и стол в покое: фоном, по частям (asynchronous)
         interval: 600
-        running: sw.shown && sw.loadedCount < 9
+        running: sw.shown && sw.loadedCount < Object.keys(sw.loaders).length
         repeat: true
         onTriggered: if (naomiDesk.idleMs() > 300) for (const n in sw.loaders) sw.loadPage(n)
     }
@@ -237,6 +235,7 @@ DeskWindow {
             }
         }
         Flickable {
+            boundsBehavior: Flickable.StopAtBounds   // без штатного отскока Qt (правило владельца)
             id: scroller
             x: side.width
             width: parent.width - x
@@ -257,9 +256,6 @@ DeskWindow {
                 Loader { id: lockLoad; width: parent.width; visible: sw.page === "lock"; asynchronous: !visible }
                 Loader { id: mouseLoad; width: parent.width; visible: sw.page === "mouse"; asynchronous: !visible }
                 Loader { id: moreLoad; width: parent.width; visible: sw.page === "more"; asynchronous: !visible }
-                Loader { id: touchLoad; width: parent.width; visible: sw.page === "touch"; asynchronous: !visible }
-                Loader { id: batteryLoad; width: parent.width; visible: sw.page === "battery"; asynchronous: !visible }
-                Loader { id: healthLoad; width: parent.width; visible: sw.page === "health"; asynchronous: !visible }
                 Loader { id: padLoad; width: parent.width; visible: sw.page === "pad"; asynchronous: !visible }
             }
         }

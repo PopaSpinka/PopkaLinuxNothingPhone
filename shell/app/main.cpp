@@ -156,6 +156,7 @@ int main(int argc, char **argv)
     QObject::connect(&streamService, &StreamService::viewerWallpaper, &files, &FilesService::setWallpaper);
     ctx->setContextProperty("naomiPreview", &preview);
     ctx->setContextProperty("naomiWeb", &web);
+    ctx->setContextProperty("deskWeb", &web);
     ctx->setContextProperty("naomiTerm", &term);
     ctx->setContextProperty("naomiForce", &force);
     ctx->setContextProperty("naomiDensity", density);

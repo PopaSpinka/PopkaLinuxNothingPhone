@@ -32,7 +32,25 @@ Item {
     readonly property rect frame: panelMode || maximized ? Qt.rect(0, 0, area.width, area.height) : box
     readonly property real e: DeskStyle.corner(width, height)
     readonly property size minSize: Qt.size(480, 280)
-    x: frame.x; y: frame.y; width: frame.width; height: frame.height
+    // пока окно тянут или растягивают, его место — четыре числа, а не рамка box: как в окне браузера
+    // (web/WebWindow.qml; docs/DESKTOP.md, «Шаг мыши дорожал по ходу движения»)
+    property bool live: false
+    property real liveX: 0
+    property real liveY: 0
+    property real liveW: 0
+    property real liveH: 0
+    function liveStart() { liveX = box.x; liveY = box.y; liveW = box.width; liveH = box.height; live = true }
+    function liveEnd() {
+        if (!live)
+            return
+        box = Qt.rect(liveX, liveY, liveW, liveH)
+        live = false
+    }
+    readonly property real pixelScale: typeof naomiDesk !== "undefined" && naomiDesk.pixelScale > 0 ? naomiDesk.pixelScale : 1
+    x: live ? liveX : frame.x
+    y: live ? liveY : frame.y
+    width: live ? liveW : frame.width
+    height: live ? liveH : frame.height
 
     function activate() { activated() }
     function takeFocus() { view.forceActiveFocus() }
@@ -115,30 +133,47 @@ Item {
         MouseArea {
             anchors.fill: parent
             cursorShape: pressed && dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor
-            property point start
-            property rect from
+            // где нажали и где тогда было окно — числами (см. live выше)
+            property real startX: 0
+            property real startY: 0
+            property real fromX: 0
+            property real fromY: 0
             property bool dragging: false
+            function grab(p) { startX = p.x; startY = p.y; fromX = win.box.x; fromY = win.box.y }
+            function drop() {
+                if (!dragging)
+                    return
+                dragging = false
+                win.liveEnd()
+                win.saveRequested()
+            }
             onPressed: (m) => {
                 win.activate()
-                start = mapToItem(win.area, m.x, m.y)
-                from = win.box
+                grab(mapToItem(win.area, m.x, m.y))
                 dragging = !win.maximized
+                if (dragging)
+                    win.liveStart()
             }
             onPositionChanged: (m) => {
                 const p = mapToItem(win.area, m.x, m.y)
                 if (!dragging) {
-                    if (Math.hypot(p.x - start.x, p.y - start.y) < 5)
+                    if (Math.hypot(p.x - startX, p.y - startY) < 5)
                         return
-                    const fx = start.x / win.area.width
-                    win.box = Qt.rect(p.x - fx * from.width, p.y - start.y, from.width, from.height)
+                    // развёрнутое: вернуть прежний размер под курсором — та же доля ширины, тот же отступ сверху
+                    const fx = startX / win.area.width, b = win.box
+                    win.box = Qt.rect(p.x - fx * b.width, p.y - startY, b.width, b.height)
                     win.maximized = false
-                    from = win.box
-                    start = p
+                    grab(p)
+                    win.liveStart()
                     dragging = true
                 }
-                win.box = Qt.rect(from.x + p.x - start.x, Math.max(0, from.y + p.y - start.y), from.width, from.height)
+                // на целые пиксели кадра: окно между пикселями пересчитывается в каждом кадре заново
+                const s = win.pixelScale
+                win.liveX = Math.round((fromX + p.x - startX) * s) / s
+                win.liveY = Math.max(0, Math.round((fromY + p.y - startY) * s) / s)
             }
-            onReleased: if (dragging) win.saveRequested()
+            onReleased: drop()
+            onCanceled: drop()
             onDoubleClicked: {
                 win.maximized = !win.maximized
                 win.saveRequested()
@@ -192,29 +227,44 @@ Item {
     // ---------- размер: невидимая рамка (окно с полосой, не развёрнутое) ----------
     component Edge: EdgeGrip {
         visible: win.barShown && !win.maximized
-        property point start
-        property rect from
+        // где нажали и какой тогда была рамка — числами (см. live у окна)
+        property real startX: 0
+        property real startY: 0
+        property real fromX: 0
+        property real fromY: 0
+        property real fromW: 0
+        property real fromH: 0
+        function drop() {
+            if (!win.live)
+                return
+            win.liveEnd()
+            win.saveRequested()
+        }
         onPressed: (m) => {
             win.activate()
-            start = mapToItem(win.area, m.x, m.y)
-            from = win.box
+            const p = mapToItem(win.area, m.x, m.y), b = win.box
+            startX = p.x; startY = p.y
+            fromX = b.x; fromY = b.y; fromW = b.width; fromH = b.height
+            win.liveStart()
         }
         onPositionChanged: (m) => {
-            if (!pressed)
+            if (!pressed || !win.live)
                 return
-            const p = mapToItem(win.area, m.x, m.y), dx = p.x - start.x, dy = p.y - start.y
-            let x = from.x, y = from.y, w = from.width, h = from.height
-            if (pull.x > 0) w = Math.max(win.minSize.width, from.width + dx)
-            if (pull.x < 0) { w = Math.max(win.minSize.width, from.width - dx); x = from.x + from.width - w }
-            if (pull.y > 0) h = Math.max(win.minSize.height, from.height + dy)
+            const p = mapToItem(win.area, m.x, m.y), dx = p.x - startX, dy = p.y - startY
+            const minW = win.minSize.width, minH = win.minSize.height
+            let x = fromX, y = fromY, w = fromW, h = fromH
+            if (pull.x > 0) w = Math.max(minW, fromW + dx)
+            if (pull.x < 0) { w = Math.max(minW, fromW - dx); x = fromX + fromW - w }
+            if (pull.y > 0) h = Math.max(minH, fromH + dy)
             if (pull.y < 0) {
-                h = Math.max(win.minSize.height, from.height - dy)
-                y = Math.max(0, from.y + from.height - h)
-                h = from.y + from.height - y
+                h = Math.max(minH, fromH - dy)
+                y = Math.max(0, fromY + fromH - h)
+                h = fromY + fromH - y
             }
-            win.box = Qt.rect(x, y, w, h)
+            win.liveX = x; win.liveY = y; win.liveW = w; win.liveH = h
         }
-        onReleased: win.saveRequested()
+        onReleased: drop()
+        onCanceled: drop()
     }
     Edge { sx: -1 }
     Edge { sx: 1 }

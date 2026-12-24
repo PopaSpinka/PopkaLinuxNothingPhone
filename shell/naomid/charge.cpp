@@ -32,6 +32,17 @@ const qint64 CABLE_UV = 4000000;
 const char RAW_DIR[] = "/sys/bus/auxiliary/devices";
 const char RAW_NAME[] = "battmgr_raw";
 const int PROP_LIMIT = 10, PROP_LIMIT_MAX = 11, PROP_USB_ENABLE = 17;
+// кабель от компьютера (порт SDP; стол на Raspberry Pi): прошивка сама берёт 0,1 А и ждёт, что после знакомства с
+// компьютером предел поднимет Linux, — в нашем ядре некому, телефон на таком кабеле садился (опыт 14 декабря 2026,
+// docs/BATTERY.md). "usb set 5 <мкА>" — предел входного тока (USB_INPUT_CURR_LIMIT); больше 0,9 А прошивка не даёт.
+// Берём 0,5 А (положено любому порту USB 2); 0,9 А — только пока батарея на 0,5 А всё равно отдаёт
+const int PROP_USB_ICL = 5;
+const char USB_TYPE[] = "/sys/class/power_supply/qcom-battmgr-usb/usb_type";
+const char USB_ICL[] = "/sys/class/power_supply/qcom-battmgr-usb/input_current_limit";
+const char UDC_DIR[] = "/sys/class/udc";
+const quint32 PC_UA = 500000, PC_MORE_UA = 900000;
+const int PC_SHORT_MA = -30, PC_SHORT_S = 60;     // на 0,5 А батарея отдаёт минуту — просить 0,9 А
+const int PC_SPARE_MA = 450, PC_SPARE_S = 300;    // на 0,9 А в батарею уходит лишнее 5 минут — хватит и 0,5 А
 const quint32 SLOW_UA = 1500000;       // «медленная зарядка»: не быстрее 1,5 А (треть ёмкости в час)
 const char STORE[] = "/var/lib/naomi/state/charge.conf";
 const char UPOWER[] = "org.freedesktop.UPower";
@@ -116,6 +127,18 @@ QString rawPath()
     return {};
 }
 
+// компьютер на том конце кабеля нас узнал (до этого по правилам USB брать больше 0,1 А нельзя)
+bool pcConfigured()
+{
+    if (!readSys(USB_TYPE).contains("[SDP]"))
+        return false;
+    const QDir dir(UDC_DIR);
+    for (const QString &d : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        if (readSys(dir.filePath(d + "/state")) == "configured")
+            return true;
+    return false;
+}
+
 quint32 rawMax(const QString &raw)
 {
     if (!writeSys(raw, QByteArray("bat get ") + QByteArray::number(PROP_LIMIT_MAX)))
@@ -164,6 +187,7 @@ Charge::Charge(QObject *parent)
     m_lastCal = s.value("lastCal", now).toLongLong();
     m_plugSince = s.value("plugSince", 0).toLongLong();   // пережить перезапуск службы: трое суток считаются дальше
     m_plugged = m_plugSince > 0;
+    m_pcBoost = s.value("pcboost", true).toBool();   // выключатель без экрана: pcboost=false в charge.conf
     set("LastFull", m_lastFull);
     set("NextCalibration", qlonglong(0));
 
@@ -260,6 +284,39 @@ bool Charge::lever(Lever want, bool force)
     m_leverState = key;
     m_leverAge = 0;
     return true;
+}
+
+// кабель от компьютера: поднять предел входного тока (см. PC_UA). Прошивка сбрасывает его при каждом подключении —
+// сверяем каждый проход, просим только при расхождении
+void Charge::pcInput(bool plugged, bool inputOn, int ma, qint64 now)
+{
+    if (m_raw.isEmpty() || !m_pcBoost || !plugged || !inputOn || !pcConfigured()) {
+        m_pcUa = 0;
+        m_pcSince = 0;
+        return;
+    }
+    if (!m_pcUa)
+        m_pcUa = PC_UA;
+    // ступень: вверх, если батарея отдаёт; вниз, если в неё уходит больше, чем разница ступеней
+    const bool want = m_pcUa == PC_UA ? ma < PC_SHORT_MA : ma > PC_SPARE_MA;
+    if (!want)
+        m_pcSince = 0;
+    else if (!m_pcSince)
+        m_pcSince = now;
+    else if (now - m_pcSince >= (m_pcUa == PC_UA ? PC_SHORT_S : PC_SPARE_S)) {
+        m_pcUa = m_pcUa == PC_UA ? PC_MORE_UA : PC_UA;
+        m_pcSince = 0;
+    }
+    if (sysNum(USB_ICL) == m_pcUa)
+        return;
+    if (!rawSet(m_raw, "usb", PROP_USB_ICL, m_pcUa)) {
+        qCWarning(lcCharge, "прошивка не приняла предел входного тока");
+        return;
+    }
+    if (m_pcSaid != m_pcUa)
+        qCInfo(lcCharge, "кабель от компьютера: беру до %u мА%s", m_pcUa / 1000,
+               m_pcUa == PC_MORE_UA ? " (на 500 мА батарея отдавала)" : "");
+    m_pcSaid = m_pcUa;
 }
 
 void Charge::tick()
@@ -390,6 +447,9 @@ void Charge::tick()
     else if (level >= band.up + 2)
         m_drain = true;
     lever(allow ? Lever::Charge : m_drain ? Lever::Drain : Lever::Hold, justPlugged);
+    if (justPlugged || !plugged)
+        m_pcSaid = 0;
+    pcInput(plugged, allow || !m_drain, ma, now);
 
     set("Stop", band.up);
     set("Start", band.lo);

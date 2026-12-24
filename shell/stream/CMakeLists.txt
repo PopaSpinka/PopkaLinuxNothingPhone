@@ -1,14 +1,21 @@
 # naomi-stream — трансляция экрана (docs/STREAM.md): буферы Android (gralloc), упаковка кадра в NV12 на видеочипе,
 # аппаратный видеокодер Venus (V4L2). naomi-venc-bench — замер кодера тем же путём.
+if(NAOMI_MAINLINE)
+add_library(naomi-stream STATIC iris_buffers.cpp iris_encoder.cpp nv12_pack.cpp)
+target_compile_definitions(naomi-stream PUBLIC NAOMI_IRIS)
+else()
 add_library(naomi-stream STATIC
     gralloc_buffer.cpp gralloc_buffer.h
     nv12_pack.cpp nv12_pack.h
     venus_encoder.cpp venus_encoder.h)
+endif()
 target_include_directories(naomi-stream PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(naomi-stream PUBLIC PkgConfig::GLES)
 
+if(NOT NAOMI_MAINLINE)
 add_executable(naomi-venc-bench venc_bench.cpp)
 target_link_libraries(naomi-venc-bench PRIVATE naomi-stream)
+endif()
 
 # naomi-stream-service — служба трансляции в оболочке: захват кадра, поток кодера и связи, ввод зрителя и клавиатуры
 # самого телефона, звук стола (naomiStream)

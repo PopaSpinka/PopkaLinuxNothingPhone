@@ -249,7 +249,15 @@ def main_web():
         for name, phase, at, g in LONG:
             print(f'  пауза {g:6.1f} мс: {name}, {phase}, через {at:7.0f} мс от касания')
 
+def panel_on():
+    for f in glob.glob('/sys/class/drm/card*-DSI-*/dpms'):
+        return open(f).read().strip() == 'On'
+    return True
+
 def main():
+    # экран погашен — кадров панели нет, счёт был бы пустым («пропусков» столько же, сколько кадров)
+    if not panel_on():
+        sys.exit('экран телефона погашен: включите его (tools/phone key power) и повторите')
     want = [a for a in sys.argv[1:] if not a.startswith('-')]
     if want == ['веб']:
         return main_web()

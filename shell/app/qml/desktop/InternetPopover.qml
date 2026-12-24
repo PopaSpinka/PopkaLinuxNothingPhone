@@ -3,8 +3,8 @@
 // справа в нём — выключатели квадратными кнопками-значками, как лупа у окна Bluetooth: кабель (три узла; только когда
 // на кабеле приставка) и Wi-Fi (веер); горит — путь включён. Ниже — строка приставки: грань бирюзой и «интернет» —
 // интернет идёт по кабелю, приглушённая «без интернета» — у приставки его нет, тусклая «выключен» — кабель выключен
-// здесь (интернет по Wi-Fi, картинка стола — по-прежнему по кабелю). Выбор помнит стол (internet.conf) и ставит его
-// службе (naomiPhone.cable, docs/NAOMID.md); до перезагрузки его помнит и она.
+// здесь (интернет по Wi-Fi, картинка стола — по-прежнему по кабелю). Выбор хранит служба
+// (naomiPhone.cable) — тот же, что в «Настройках» телефона → «Сеть» (docs/DESKTOP.md, «Интернет по кабелю»).
 // Дальше — Wi-Fi, как было в окне Wi-Fi (по подобию окна Bluetooth): свои сети (подключённая первой, дальше
 // сохранённые, что рядом, по имени; у подключённой, пока интернет по кабелю, — «запасной»), под ними «СЕТИ РЯДОМ» —
 // свёрнуты: щелчок по подзаголовку (число сетей и стрелка) — раскрыть, ещё щелчок — свернуть; закрыли окно —
@@ -19,7 +19,6 @@
 // скана); закрыли — поле убрано, пароль стёрт, клавиатура — где была. Данные и действия — служба железа naomid
 // (naomiPhone.wifi, naomiPhone.cable). Появляется и уходит как окно Bluetooth.
 import QtQuick
-import QtCore
 import Naomi.Ui as Ui
 
 Item {
@@ -32,20 +31,8 @@ Item {
     readonly property bool dock: available && cable.dock   // на кабеле приставка
     property bool nearOpen: false   // «Сети рядом» раскрыты (открыли окно — свёрнуты)
 
-    // интернет по кабелю — выбор стола: помнит он, служба — до перезагрузки; расходятся (запуск оболочки, служба
-    // перезапустилась) — служба получает выбор стола
-    Settings {
-        id: netSettings
-        location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/naomi/desktop/internet.conf"
-        category: "internet"
-        property bool cable: true
-    }
-    function setCable(on) {
-        netSettings.cable = on
-        cable.call("SetEnabled", [on])
-    }
-    readonly property bool cableDiffers: available && cable.enabled !== netSettings.cable
-    onCableDiffersChanged: if (cableDiffers) Qt.callLater(() => { if (pop.cableDiffers) pop.cable.call("SetEnabled", [netSettings.cable]) })
+    // интернет по кабелю — выбор хранит служба (тот же, что в «Настройках» телефона → «Сеть»)
+    function setCable(on) { cable.call("SetEnabled", [on]) }
     property var errors: ({})   // ssid → почему не вышло (Failed)
     property string pending: "" // сеть, к которой только что начали подключаться отсюда (до ответа NetworkManager)
     property string sel: ""     // сеть, под строкой которой открыто поле пароля или кнопки
@@ -88,8 +75,10 @@ Item {
         return out
     }
     function failText(reason) {
-        return ({ password: "пароль не подошёл", notfound: "сети нет рядом", unsupported: "защита не та",
-                  timeout: "сеть не ответила", error: "не вышло" })[reason] ?? "не вышло"
+        return ({ password: Ui.Lang.t("пароль не подошёл", "wrong password"), notfound: Ui.Lang.t("сети нет рядом", "network not nearby"),
+                  unsupported: Ui.Lang.t("защита не та", "unsupported security"),
+                  timeout: Ui.Lang.t("сеть не ответила", "network did not respond"),
+                  error: Ui.Lang.t("не вышло", "failed") })[reason] ?? Ui.Lang.t("не вышло", "failed")
     }
     function expand(ssid, how) {
         collapse()
@@ -238,7 +227,7 @@ Item {
         x: 16; y: 14
         width: 256
         num: "03"
-        title: "ИНТЕРНЕТ"
+        title: Ui.Lang.t("ИНТЕРНЕТ", "INTERNET")
         reserve: pop.available ? pop.btnH + (pop.dock ? pop.btnH + 6 : 0) : 0
     }
     Switch {   // Wi-Fi
@@ -353,7 +342,7 @@ Item {
             x: 256 - 8 - 11.1 - 6 - implicitWidth
             height: 40
             verticalAlignment: Text.AlignVCenter
-            text: "запасной"
+            text: Ui.Lang.t("запасной", "backup")
             font.family: DeskStyle.mono
             font.pixelSize: 12
             font.letterSpacing: 12.5 * 0.04
@@ -410,7 +399,7 @@ Item {
         width: 256
         Hint {
             visible: !pop.available
-            text: "интернет недоступен — служба телефона не отвечает"
+            text: Ui.Lang.t("интернет недоступен — служба телефона не отвечает", "internet unavailable — the phone service is not responding")
         }
         Item {   // приставка на кабеле: строка как у сети, справа — состояние и три узла
             visible: pop.dock
@@ -428,7 +417,7 @@ Item {
                 height: 40
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
-                text: "Приставка Pi"
+                text: Ui.Lang.t("Приставка Pi", "Pi set-top box")
                 font.family: DeskStyle.sans
                 font.pixelSize: 16
                 color: pop.cable.enabled ? DeskStyle.text : DeskStyle.muted
@@ -438,7 +427,8 @@ Item {
                 x: 256 - 8 - 11.9 - 6 - implicitWidth
                 height: 40
                 verticalAlignment: Text.AlignVCenter
-                text: !pop.cable.enabled ? "выключен" : pop.cable.active ? "интернет" : "без интернета"
+                text: !pop.cable.enabled ? Ui.Lang.t("выключен", "off") : pop.cable.active ? Ui.Lang.t("интернет", "internet")
+                                                                        : Ui.Lang.t("без интернета", "no internet")
                 font.family: DeskStyle.mono
                 font.pixelSize: 12
                 font.letterSpacing: 12.5 * 0.04
@@ -458,7 +448,7 @@ Item {
         }
         Hint {
             visible: pop.available && !pop.wifi.enabled
-            text: "wi-fi выключен — включите значком справа"
+            text: Ui.Lang.t("wi-fi выключен — включите значком справа", "wi-fi is off — turn it on with the icon on the right")
         }
         Repeater {   // свои — сразу под строкой приставки, без заголовка
             model: pop.mineHead.length
@@ -471,7 +461,7 @@ Item {
         }
         Hint {
             visible: pop.on && pop.nets.length === 0
-            text: "ищу сети рядом…"
+            text: Ui.Lang.t("ищу сети рядом…", "searching for networks…")
         }
         Item {   // «СЕТИ РЯДОМ» — как «НАЙДЕНЫ РЯДОМ» у окна Bluetooth (draw_subplate), но кнопкой: число и стрелка справа,
                  // щелчок — раскрыть или свернуть
@@ -484,7 +474,7 @@ Item {
                 y: 14
                 height: DeskStyle.plateH
                 verticalAlignment: Text.AlignVCenter
-                text: "СЕТИ РЯДОМ"
+                text: Ui.Lang.t("СЕТИ РЯДОМ", "NETWORKS NEARBY")
                 font.family: DeskStyle.mono
                 font.pixelSize: 12
                 font.letterSpacing: 11.5 * 0.18
@@ -551,7 +541,7 @@ Item {
                 visible: pop.mode === "actions" && pop.selNet !== null && pop.selNet.active
                          && naomiStream.route === "wifi"
                 above: 0; below: 2
-                text: "стол идёт через эту сеть — без неё он пропадёт"
+                text: Ui.Lang.t("стол идёт через эту сеть — без неё он пропадёт", "the desktop runs over this network — without it, it drops")
             }
             Rectangle {   // поле пароля: поверхность, рамка янтарём, пока печатают, — ярче (как имя в «Файлах»)
                 visible: pop.mode === "password"
@@ -585,7 +575,7 @@ Item {
                         visible: field.text === ""
                         height: parent.height
                         verticalAlignment: Text.AlignVCenter
-                        text: "пароль, от 8 знаков"
+                        text: Ui.Lang.t("пароль, от 8 знаков", "password, 8+ characters")
                         font.family: DeskStyle.mono
                         font.pixelSize: 12
                         font.letterSpacing: 12.5 * 0.04
@@ -597,7 +587,7 @@ Item {
                     x: parent.width - 10 - width
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
-                    text: field.shown ? "СКРЫТЬ" : "ПОКАЗАТЬ"
+                    text: field.shown ? Ui.Lang.t("СКРЫТЬ", "HIDE") : Ui.Lang.t("ПОКАЗАТЬ", "SHOW")
                     font.family: DeskStyle.mono
                     font.pixelSize: 11
                     font.letterSpacing: 11 * 0.12
@@ -616,7 +606,7 @@ Item {
                 NButton {   // подключить: с паролем — от 8 знаков (WPA короче не примет), иначе — по сохранённому
                     visible: pop.mode === "password" || (pop.selNet !== null && !pop.selNet.active)
                     width: 125
-                    text: "подключить"
+                    text: Ui.Lang.t("подключить", "connect")
                     tone: pop.mode !== "password" || field.text.length >= 8 ? "on" : "off"
                     onClicked: {
                         if (pop.mode !== "password")
@@ -628,7 +618,7 @@ Item {
                 NButton {
                     visible: pop.mode === "actions" && pop.selNet !== null && pop.selNet.active
                     width: 125
-                    text: "отключить"
+                    text: Ui.Lang.t("отключить", "disconnect")
                     onClicked: {
                         pop.wifi.call("Disconnect")
                         pop.collapse()
@@ -637,7 +627,7 @@ Item {
                 NButton {
                     visible: pop.mode === "actions" && pop.selNet !== null && pop.selNet.known
                     width: 125
-                    text: "забыть"
+                    text: Ui.Lang.t("забыть", "forget")
                     onClicked: {
                         pop.wifi.call("Forget", [pop.sel])
                         pop.collapse()
@@ -646,7 +636,7 @@ Item {
                 NButton {
                     visible: pop.mode === "password"
                     width: 125
-                    text: "отмена"
+                    text: Ui.Lang.t("отмена", "cancel")
                     onClicked: pop.collapse()
                 }
             }

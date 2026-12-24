@@ -53,6 +53,10 @@ class WebSurface : public QWaylandQuickShellSurfaceItem
     // сам его не шлёт: прокрутка копилась у Chromium и не доходила до страницы. Только окнам, которые этого просят:
     // клиент, у которого в разборе событий указателя нет frame, на чужом событии упал бы
     Q_PROPERTY(bool pointerFrames MEMBER m_pointerFrames)
+    // Куда положить кадр (в единицах элемента); пусто — на весь элемент, как обычно. Окно сменило размер скачком («в
+    // панель», «во весь стол»), а страница ещё перестраивается: элемент уже нового размера, кадр — прежний
+    // (bufferLocked), растянутый сюда, и обрезан по новому контуру (WebWindow.qml, «Смена вида без мусора»)
+    Q_PROPERTY(QRectF picture READ picture WRITE setPicture NOTIFY outlineChanged)
 public:
     using QWaylandQuickShellSurfaceItem::QWaylandQuickShellSurfaceItem;
     QRectF outline() const { return m_outline; }
@@ -62,6 +66,8 @@ public:
     qreal pixel() const { return m_pixel; }
     void setPixel(qreal pixel);
     bool opaque() const { return m_opaque; }
+    QRectF picture() const { return m_picture; }
+    void setPicture(const QRectF &picture);
     void setOpaque(bool opaque);
 
 signals:
@@ -72,7 +78,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    QRectF m_outline;
+    QRectF m_outline, m_picture;
     qreal m_corner = 0;
     qreal m_pixel = 0;
     bool m_opaque = false;

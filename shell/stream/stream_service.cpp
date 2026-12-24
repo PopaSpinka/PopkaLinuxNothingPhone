@@ -67,8 +67,12 @@ Q_LOGGING_CATEGORY(lcStream, "naomi.stream")
 
 namespace {
 
+#ifdef NAOMI_IRIS
+constexpr int kInputs = 6;
+#else
 constexpr int kInputs = 3;     // буферы кадра у кодера: один пакуется, один сжимается, один в запасе
 constexpr int kOutputs = 4;
+#endif
 constexpr int kMaxQueued = 8;  // кадров в очереди к зрителю: больше — связь не успевает, сброс до опорного
 constexpr int64_t kOrphanUs = 5000000;   // все пути оборвались: столько ждать зрителя с тем же билетом
 constexpr int64_t kForgetUs = 6000000;   // у зрителя нет ни одного пути столько — его экраны «не на связи»
@@ -229,7 +233,7 @@ std::string sshInterface(uint16_t port)
 int routeOf(const std::string &iface)
 {
     return iface.rfind("usb", 0) == 0 ? stream::RouteCable
-         : iface.rfind("wlan", 0) == 0 ? stream::RouteWifi : stream::RouteUnknown;
+         : (iface.rfind("wlan", 0) == 0 || iface.rfind("wld", 0) == 0) ? stream::RouteWifi : stream::RouteUnknown;
 }
 
 // Интерфейс поднят и с несущей. Кабель вынут — у usb0 гаснет несущая (гаджет отключён хозяином), гаджет сброшен —
@@ -256,7 +260,7 @@ in_addr_t wifiAddress()
         return 0;
     in_addr_t a = 0;
     for (ifaddrs *i = list; i && !a; i = i->ifa_next)
-        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strncmp(i->ifa_name, "wlan", 4))
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && routeOf(i->ifa_name) == stream::RouteWifi)
             a = reinterpret_cast<sockaddr_in *>(i->ifa_addr)->sin_addr.s_addr;
     freeifaddrs(list);
     return a;
@@ -408,12 +412,14 @@ void StreamService::capture(int source)
         ok = ok && g.packer.init(w, h, L.stride, L.yScan, L.size, g.in[0].stride);
         // сжатые кадры: буфер не меньше того, что просит кодер (720 × 1560 — 848 КиБ); в потоке службы gralloc
         // буфер не выделял (13 ноября 2026) — все буферы выделяет поток источника
+#ifndef NAOMI_IRIS
         g.out.resize(kOutputs);
         for (GrallocBuffer &b : g.out)
             ok = ok
                  && grallocAllocate(b, std::max(w * h, 1 << 20), 1, kGrallocBlob,
                                     kGrallocSwReadOften | kGrallocHwVideoEncoder)
                  && grallocMapForCpu(b);
+#endif
         if (source == Phone) {   // у стола кадр уже текстура — копия не нужна
             glGenTextures(1, &g.srcTex);
             glBindTexture(GL_TEXTURE_2D, g.srcTex);
@@ -551,6 +557,7 @@ public:
     {
         m_bitrate = envInt("NAOMI_STREAM_KBPS", 60000) * 1000;
         m_maxQp = envInt("NAOMI_STREAM_MAXQP", 22);
+        m_minQp = envInt("NAOMI_STREAM_MINQP", 22);   // пол квантования стола; 0 — без пола (как было до 14 декабря 2026)
         // NAOMI_STREAM_CTRL="0xID=число,…" — добавочные настройки кодера (разведка качества, как --ctrl у
         // naomi-venc-bench): ставятся после своих, их и перекрывают
         for (const QString &kv : qEnvironmentVariable("NAOMI_STREAM_CTRL").split(',', Qt::SkipEmptyParts)) {
@@ -646,6 +653,7 @@ private:
     void acceptDirect();
     void offerDirect(size_t i);                  // DirectAsk: слушать адрес кабеля, пропуск — зрителю (Direct)
     void handleDirect(size_t i, uint8_t type, const uint8_t *p, size_t n);
+    void onPointer(Viewer &v, const uint8_t *p, size_t n);
     void closeDirectListener();
     void sendAddress(int path);                  // адрес Wi-Fi телефона (Address) — по пути, −1 — по всем
     void sendSettings(int path);                 // настройки стола (Mouse, Screen) — по пути, −1 — по всем
@@ -737,6 +745,7 @@ private:
     QByteArray m_screensPosted;                  // что знает интерфейс (postScreens)
     int m_bitrate = 60'000'000;
     int m_maxQp = 22;
+    int m_minQp = 22;
     // общее из просьб зрителей (applyWants): HEVC — если просит хоть один; частота стола — главного
     bool m_hevc = false;
     int m_deskFps = kDeskFps;
@@ -824,6 +833,7 @@ void StreamService::Worker::run()
                           || std::any_of(m_paths.begin(), m_paths.end(), [](const Path &p) { return p.park != 1; })
                           || std::any_of(m_viewers.begin(), m_viewers.end(), [](const Viewer &v) { return v.goneSince; });
         poll(fds.data(), fds.size(), busy ? 100 : m_paths.empty() ? -1 : stream::kParkedPingS * 1000);
+        const int64_t w0 = nowUs();   // разведка (NAOMI_TICK_TRACE): на чём круг потока службы задержался дольше 2 мс
 
         if (fds[0].revents) {
             uint64_t n;
@@ -883,6 +893,7 @@ void StreamService::Worker::run()
             if (k >= 0 && (ev & POLLOUT))
                 flush(m_paths[size_t(k)]);
         }
+        const int64_t w1 = nowUs();
         if (fds[1].revents & POLLIN)
             accept();
         if (fds[2].revents & POLLIN)
@@ -980,6 +991,7 @@ void StreamService::Worker::run()
         }
 
         // буферы готовы — запустить кодер; новые кадры от потока отрисовки
+        const int64_t w2 = nowUs();
         {
             std::unique_lock lock(m_s->m);
             const bool start = m_s->buffersReady && !m_encoding;
@@ -1024,6 +1036,7 @@ void StreamService::Worker::run()
             }
             m_pending.erase(m_pending.begin() + long(i));
         }
+        const int64_t w3 = nowUs();
         // буферы кадра освободили под работающим кодером (onDesktopSize) — кодер заново, с новыми
         {
             std::unique_lock lock(m_s->m);
@@ -1041,14 +1054,21 @@ void StreamService::Worker::run()
             // ничего (ни план экранов, ни ввод, ни пинги). Пустых подряд kEmptyMax — кодер сломан: заново
             VenusEncoder::Packet pkt;
             int taken = 0;
+            int64_t q0 = nowUs();
             while (taken < kPacketsPerTurn && m_enc.takePacket(pkt)) {
                 ++taken;
+                const int64_t q1 = nowUs();
+                const size_t bytes = pkt.data.size();
                 if (pkt.data.empty()) {
                     ++m_emptyRun;
                 } else {
                     m_emptyRun = 0;
                     onPacket(pkt);
                 }
+                if (FILE *f = tickTrace())   // разведка: g, начало, забрать пакет у кодера, разобрать и отправить, байт, от начала круга
+                    fprintf(f, "g,%lld,%lld,%lld,%zu,%lld\n", (long long)q0, (long long)(q1 - q0), (long long)(nowUs() - q1), bytes,
+                            (long long)(q0 - w0));
+                q0 = nowUs();
             }
             if (m_emptyRun >= kEmptyMax) {
                 m_emptyRun = 0;
@@ -1066,6 +1086,10 @@ void StreamService::Worker::run()
             }
         }
         const int64_t now = nowUs();
+        if (now - w0 > 2000)
+            if (FILE *f = tickTrace())   // w, начало, всего, чтение путей, служебное, кадры в кодер, пакеты кодера и отправка
+                fprintf(f, "w,%lld,%lld,%lld,%lld,%lld,%lld\n", (long long)w0, (long long)(now - w0), (long long)(w1 - w0),
+                        (long long)(w2 - w1), (long long)(w3 - w2), (long long)(now - w3));
         // Покой после движения: ещё один кадр той же картинки — кодер дотягивает её чёткость (в движении кадры
         // сжаты грубее, а в покое оболочка новых не рисует). Свой повтор — не движение: следующего не просим.
         // Было движение (кадров ≥ kCleanAfter: окно тащили, листали) и потом тихо 0,5 с — чистовой опорный кадр:
@@ -1192,11 +1216,26 @@ void StreamService::Worker::accept()
     p.fd = c;
     // через какой интерфейс — у naomid, своим потоком: поток трансляции не ждёт (кадры идут); читать путь —
     // когда ответ придёт, чей он — скажет первым сообщением (Join)
+#ifdef NAOMI_IRIS
+    // The fixed SSH command binds nc to the local address of the SSH connection.
+    // Only loopback is listening. A local address is a route hint, never authorization.
+    sockaddr_in peer{};
+    socklen_t len = sizeof peer;
+    if (getpeername(c, reinterpret_cast<sockaddr *>(&peer), &len) == 0) {
+        const auto addr = peer.sin_addr.s_addr;
+        if (addr && addr == wifiAddress()) p.route = stream::RouteWifi;
+        else if (addr && addr == addressOf("usb0")) {
+            p.iface = "usb0";
+            p.route = stream::RouteCable;
+        }
+    }
+#else
     p.lookup = std::async(std::launch::async, [s = m_s, port = peerPort(c)] {
         std::string iface = sshInterface(port);
         s->wake();
         return iface;
     });
+#endif
     m_paths.push_back(std::move(p));
 }
 
@@ -1347,7 +1386,7 @@ void StreamService::Worker::handleDirect(size_t i, uint8_t type, const uint8_t *
         // в покое (вставили кабель посреди движения — картинка до тех пор по Wi-Fi), нет — сейчас
         if (wantKey(d))
             post([svc = m_service] { svc->requestFrame(); });
-        qCInfo(lcStream, "картинка — напрямую по кабелю, ввод — через SSH%s", d.waitKey ? " (с опорного в покое)" : "");
+        qCInfo(lcStream, "картинка и место мыши — напрямую по кабелю, остальной ввод — через SSH%s", d.waitKey ? " (с опорного в покое)" : "");
         return;
     }
     if (type == stream::Ping && n >= 8) {   // живость пути (и сверка часов — по нему точнее)
@@ -1358,7 +1397,32 @@ void StreamService::Worker::handleDirect(size_t i, uint8_t type, const uint8_t *
         put64(body, uint64_t(nowUs()));
         send(message(stream::Pong, body.data(), body.size()), int(i));
     }
-    // остальное по прямому пути не выполняется: ввод — только через SSH
+    // Такт монитора — тоже по прямому пути: это не ввод, а срок кадра. По SSH, когда картинка с него ушла, такты
+    // (малые пакеты) ждали подтверждения встречной стороны до 40 мс — стол рисовал 55 кадров из 75 (14 декабря 2026,
+    // docs/DESKTOP.md, «Прямой путь картинки»)
+    if (type == stream::Tick) {
+        Viewer *v = viewer(m_paths[i].viewer);
+        if (v && v == mainViewer()) {
+            m_tickViewer = v->id;
+            const uint64_t value = n >= 8 ? get64(p) : 0;
+            if (FILE *f = tickTrace())
+                fprintf(f, "k,%lld,%llu,1\n", (long long)nowUs(), (unsigned long long)value), fflush(f);
+            post([svc = m_service, value] { svc->onTick(value); });
+        }
+    }
+    // Место мыши — тоже по прямому пути: зритель шлёт его прямо перед тактом тем же потоком, и кадр по этому такту
+    // рисуется уже с новым местом. По SSH место приходило то до такта, то после: один кадр без движения, следующий —
+    // с двойным шагом (docs/DESKTOP.md, «Мышь по SSH»). Копия идёт и по SSH — выполняется та, что пришла первой
+    // (номер, как у всякого ввода). Мышь при этом не секрет: кабель и так несёт картинку
+    if (type == stream::Input && n >= 5 && p[4] == stream::Pointer) {
+        Viewer *v = viewer(m_paths[i].viewer);
+        if (v && v->live && v->seen.insert(get32(p)).second) {
+            if (v->seen.size() > 4096)
+                v->seen.erase(v->seen.begin());
+            onPointer(*v, p + 5, n - 5);
+        }
+    }
+    // остальное по прямому пути не выполняется: клавиши и прочий ввод — только через SSH
 }
 
 void StreamService::Worker::closeDirectListener()
@@ -2142,9 +2206,30 @@ void StreamService::Worker::stopEncoding()
 void StreamService::Worker::resizeDesktop(int logicalWidth, int logicalHeight, int scaleMilli)
 {
     const int w = std::clamp(logicalWidth / 4 * 4, 1024, 2048), h = std::clamp(logicalHeight / 4 * 4, 720, 1280);
-    const int milli = std::clamp(scaleMilli, 1000, 2000);
+    int milli = std::clamp(scaleMilli, 1000, 2000);
+#ifdef NAOMI_IRIS
+    // Кадр кодеру Iris рисует видеочип в буфер «четыре байта на точку»: его строка — четверть ширины кадра, и видеочип
+    // выравнивает её до 64 точек. Ширина кадра не кратна 256 (1920, 2160, 2400) — строка буфера длиннее строки кадра,
+    // буферы не выделялись и стол на монитор не шёл вовсе (14 декабря 2026: резкость ¾ на мониторе 2560). Берём
+    // ближайшую кратную 256 ширину (1920 → 2048, 2400 → 2304), масштаб — под неё
+    {
+        const int want = int(std::lround(w * milli / 1000.0));
+        const int snapped = std::clamp((want + 128) / 256 * 256, 1280, 2560);
+        if (snapped != want) {
+            milli = std::clamp(int(std::lround(snapped * 1000.0 / w)), 1000, 2000);
+            qCInfo(lcStream, "рабочий стол: кадр шириной %d кодеру не подходит — беру %d (масштаб %.2f)", want, snapped,
+                   milli / 1000.0);
+        }
+    }
+#endif
     const double scale = milli / 1000.0;
     const int fw = int(std::lround(w * scale / 2)) * 2, fh = int(std::lround(h * scale / 2)) * 2;   // как у стола
+#ifdef NAOMI_IRIS
+    if (fw % 256) {   // масштаб с точностью до тысячных не попал в кратную 256 ширину — прежний стол лучше, чем никакого
+        qCWarning(lcStream, "стол %dx%d при масштабе %.3f — кадр шириной %d кодеру не подходит: не беру", w, h, scale, fw);
+        return;
+    }
+#endif
     if (fw > 2560 || fh > 1600) {
         qCWarning(lcStream, "стол %dx%d при масштабе %.2f — кадр %dx%d больше 2560x1600: не беру", w, h, scale, fw, fh);
         return;
@@ -2274,7 +2359,13 @@ void StreamService::Worker::startEncoder()
     // 37,5 — 17–18 КБ: кодер сжимал сильнее). Больше цель — крупнее кадр и дольше путь по кабелю (15 ноября 2026)
     st.bitrate = m_bitrate;
     st.maxQp = m_maxQp;
+    st.minQp = desk ? m_minQp : 0;   // экран телефона (зеркало) — как был: там кадр мал и не мерен
     st.extra = m_extra;
+#ifdef NAOMI_IRIS
+    // Стол: кодер Iris в одну ступень (правка ядра 0035) — кадр готов раньше на несколько миллисекунд
+    // (docs/DESKTOP.md, «Задержка кодера»). NAOMI_STREAM_LOWLAT=0 — как раньше, две ступени (для сравнения)
+    st.lowLatency = desk && envInt("NAOMI_STREAM_LOWLAT", 1) != 0;
+#endif
     bool ok = m_enc.open(st);
     for (const auto &b : outputs)
         ok = ok && b.size >= m_enc.packetBufferSize();
@@ -2296,8 +2387,9 @@ void StreamService::Worker::startEncoder()
         m_s->running = true;
     }
     m_encHevc = st.hevc;
-    qCInfo(lcStream, "кодер запущен: %s %dx%d, %d к/с, скорость работы %d, цель %.1f Мбит/с", st.hevc ? "HEVC" : "H.264",
-            st.width, st.height, st.fps, st.operatingRate, st.bitrate / 1e6);
+    qCInfo(lcStream, "кодер запущен: %s %dx%d, %d к/с, скорость работы %d, цель %.1f Мбит/с, QP %d–%d%s",
+           st.hevc ? "HEVC" : "H.264", st.width, st.height, st.fps, st.operatingRate, st.bitrate / 1e6,
+           st.minQp ? st.minQp : 1, st.maxQp, st.lowLatency ? ", малая задержка" : "");
     post([svc = m_service] { svc->requestFrame(); });
 }
 
@@ -2346,6 +2438,12 @@ void StreamService::Worker::onPacket(VenusEncoder::Packet &pkt)
     if (auto it = m_inEncoder.find(pkt.timestampUs); it != m_inEncoder.end()) {
         m_statEncode.push_back((encoded - pkt.timestampUs) / 1000.0);
         m_statVpu.push_back((encoded - it->second) / 1000.0);
+        if (FILE *f = tickTrace()) {   // кадр сжат: мкс, такт зрителя, конец кадра в оболочке, отдан кодеру
+            const auto tk = m_tickOf.find(pkt.timestampUs);
+            fprintf(f, "e,%lld,%llu,%lld,%lld\n", static_cast<long long>(encoded),
+                    static_cast<unsigned long long>(tk != m_tickOf.end() ? tk->second : 0),
+                    static_cast<long long>(pkt.timestampUs), static_cast<long long>(it->second));
+        }
         m_inEncoder.erase(it);
     }
     // H.264: срез 1, опорный 5, SPS 7, PPS 8; HEVC: срезы 0…31, опорные (IRAP) 16…23, VPS 32, SPS 33, PPS 34
@@ -2566,7 +2664,11 @@ void StreamService::Worker::flush(Path &p)
 {
     while (!p.out.empty()) {
         Out &o = p.out.front();
+        const int64_t f0 = tickTrace() ? nowUs() : 0;
         const ssize_t n = ::send(p.fd, o.data.data() + o.sent, o.data.size() - o.sent, MSG_NOSIGNAL);
+        if (f0 && nowUs() - f0 > 500)   // разведка: f, начало, сколько длился send, сколько просили, сколько взято, прямой путь
+            fprintf(tickTrace(), "f,%lld,%lld,%zu,%zd,%d\n", (long long)f0, (long long)(nowUs() - f0), o.data.size() - o.sent, n,
+                    int(p.direct));
         if (n < 0)
             return;   // EAGAIN — дошлётся по POLLOUT; ошибка — путь закроется по POLLERR / POLLHUP
         o.sent += size_t(n);
@@ -2579,6 +2681,7 @@ void StreamService::Worker::flush(Path &p)
 bool StreamService::Worker::readPath(size_t i)
 {
     uint8_t buf[4096];
+    bool got = false;
     for (;;) {
         const ssize_t n = recv(m_paths[i].fd, buf, sizeof buf, 0);
         if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
@@ -2589,6 +2692,17 @@ bool StreamService::Worker::readPath(size_t i)
             break;
         m_paths[i].in.insert(m_paths[i].in.end(), buf, buf + n);
         m_paths[i].lastIn = nowUs();
+        got = true;
+    }
+    // Подтвердить приём сразу, а не «через 40 мс или с ответом». Зритель приходит через sshd и nc; nc задержку
+    // малых пакетов (алгоритм Нейгла) не отключает и следующее сообщение держит, пока ядро не подтвердит прошлое.
+    // Мышь зрителя — сообщение на кадр: они застревали на 40 мс и приходили по три, стол при движении мышью рисовал
+    // 41–47 кадров из 75 (docs/DESKTOP.md, «Мышь по SSH», 14 декабря 2026). Признак ядро сбрасывает само — ставим
+    // после каждого чтения. NAOMI_STREAM_QUICKACK=0 — как было (для сравнения)
+    static const bool quickAck = envInt("NAOMI_STREAM_QUICKACK", 1) != 0;
+    if (got && quickAck && !m_paths[i].direct) {
+        const int one = 1;
+        setsockopt(m_paths[i].fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof one);
     }
     // разбор: сообщение может сменить сеанс (Join) — путь ищется заново по номеру сокета
     const int fd = m_paths[i].fd;
@@ -2873,22 +2987,28 @@ void StreamService::Worker::handle(size_t i, uint8_t type, const uint8_t *p, siz
         break;
     }
     case stream::Pointer:   // приставка шлёт, только когда мышь сдвинулась или кнопка сменилась
-        m_s->lastInputUs = nowUs();
-        if (n >= 9) {
-            // кнопку держит другой зритель (тащит окно) — его движение этот не сбивает
-            if (std::any_of(m_viewers.begin(), m_viewers.end(),
-                            [&](const Viewer &o) { return &o != &v && o.live && o.buttons; }))
-                break;
-            const int buttons = v.buttons = p[0];
-            const double x = getF(p + 1), y = getF(p + 5);
-            post([input, buttons, x, y] { input->pointer(buttons, x, y); });
-            if (liveCount() > 1)
-                sendCursorAt(v, x, y);
-        }
+        onPointer(v, p, n);
         break;
     default:
         break;
     }
+}
+
+// Мышь стола от зрителя (по SSH или по прямому пути кабеля — handleDirect)
+void StreamService::Worker::onPointer(Viewer &v, const uint8_t *p, size_t n)
+{
+    StreamInput *input = m_service->m_input;
+    m_s->lastInputUs = nowUs();
+    if (n < 9)
+        return;
+    // кнопку держит другой зритель (тащит окно) — его движение этот не сбивает
+    if (std::any_of(m_viewers.begin(), m_viewers.end(), [&](const Viewer &o) { return &o != &v && o.live && o.buttons; }))
+        return;
+    const int buttons = v.buttons = p[0];
+    const double x = getF(p + 1), y = getF(p + 5);
+    post([input, buttons, x, y] { input->pointer(buttons, x, y); });
+    if (liveCount() > 1)
+        sendCursorAt(v, x, y);
 }
 
 // ---------- поток интерфейса ----------
@@ -2978,6 +3098,9 @@ StreamService::StreamService(QObject *parent)
     });
     m_cursorPoll.setInterval(50);
     connect(&m_cursorPoll, &QTimer::timeout, this, &StreamService::checkCursor);
+    m_pace.setSingleShot(true);
+    m_pace.setTimerType(Qt::PreciseTimer);
+    connect(&m_pace, &QTimer::timeout, this, &StreamService::paceDesktop);
     m_gpuIdle.setSingleShot(true);
     m_gpuIdle.setInterval(3000);
     connect(&m_gpuIdle, &QTimer::timeout, this, [this] { holdGpu(false); });
@@ -3301,6 +3424,10 @@ void StreamService::attachDesktop(StreamScreen *desktop)
 // стол — новой формы, буферы выделит следующий кадр стола (capture) под новый размер — и кодер запустится снова.
 void StreamService::onDesktopFps(int fps, bool named)
 {
+#ifdef NAOMI_IRIS
+    m_periodUs = named && fps >= 30 && fps <= 120 && envInt("NAOMI_WIFI_PACE", 1)
+                     ? (1000000 + fps / 2) / fps : 0;
+#endif
     if (m_desktop)
         m_desktop->setMaxFps(fps, named);
 }
@@ -3862,6 +3989,8 @@ void StreamService::onRoute(int route)
     if (r == m_route)
         return;
     m_route = r;
+    m_pace.stop();
+    m_pendingEcho = 0;
     holdWifi();
     emit changed();
 }
@@ -3870,6 +3999,8 @@ void StreamService::onViewer(bool connected, const QString &name)
 {
     m_connected = connected;
     if (!connected) {
+        m_pace.stop();
+        m_pendingEcho = 0;
         m_moving = false;
         m_wifiIdle.stop();
     }
@@ -3928,6 +4059,8 @@ void StreamService::onStats(double fps, double mbps, double encodeMs)
 
 void StreamService::onSource(int source)
 {
+    m_pace.stop();
+    m_pendingEcho = 0;
     m_source = source;
     if (m_desktop)
         m_desktop->setActive(source == Desktop);
@@ -3940,14 +4073,40 @@ void StreamService::onSource(int source)
     emit changed();
 }
 
-// Такт зрителя: кадр стола — сейчас (рисуется здесь же, в tick(); его снимает capture — со значением такта)
+// На Wi-Fi такты могут прийти пачкой. Рисуем по местной сетке, для Echo берём
+// только последний настоящий такт. Без свежего такта у кадра нет Echo.
+void StreamService::paceDesktop()
+{
+    const int64_t now = nowUs();
+    if (!m_desktop || m_source != Desktop || !m_periodUs || now - m_lastArrivalUs >= 95000)
+        return;
+    m_nextFrameUs += m_periodUs;
+    if (m_nextFrameUs <= now)
+        m_nextFrameUs = now + m_periodUs;
+    m_tickValue = std::exchange(m_pendingEcho, 0);
+    m_desktop->tick(m_tickValue);
+    m_tickValue = 0;
+    m_pace.start(int(std::max<int64_t>(0, m_nextFrameUs - nowUs() + 500) / 1000));
+}
+
+// По кабелю рисуем сразу, по Wi-Fi запускаем таймер с первого такта.
 void StreamService::onTick(uint64_t value)
 {
     if (m_source != Desktop || !m_desktop)
         return;
-    m_tickValue = value;
-    m_desktop->tick(value);
-    m_tickValue = 0;   // сцене нечего было рисовать — значение не к чему
+    if (m_periodUs && m_route == QLatin1String("wifi")) {
+        m_lastArrivalUs = nowUs();
+        m_pendingEcho = value;
+        if (!m_pace.isActive()) {
+            m_nextFrameUs = m_lastArrivalUs;
+            paceDesktop();
+        }
+    } else {
+        m_pace.stop();
+        m_tickValue = value;
+        m_desktop->tick(value);
+        m_tickValue = 0;
+    }
     // Такты идут, пока у приставки движение (ввод за секунду, кадры за полсекунды): видеочип — не ниже 500 МГц,
     // и ещё 3 с. Сам он короткую анимацию (140–180 мс) начинает и кончает на 275 МГц (docs/PI.md, «Анимации»)
     holdGpu(true);
@@ -3989,6 +4148,7 @@ void StreamService::holdGpu(bool on)
                                                     QStringLiteral("org.naomi.Phone.Gpu"), QStringLiteral("HoldFast"));
     m << on;
     QDBusConnection::systemBus().asyncCall(m);
+    emit deskMovingChanged();
 }
 
 void StreamService::requestFrame()

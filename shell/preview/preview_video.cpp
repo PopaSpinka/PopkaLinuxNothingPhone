@@ -1,6 +1,10 @@
 #include "preview_video.h"
 
 #include <gst/gst.h>
+#ifdef NAOMI_PREVIEW_IRIS
+#include <gst/video/video.h>
+#endif
+#include <algorithm>
 
 #include <QLoggingCategory>
 #include <QUrl>
@@ -26,6 +30,8 @@ struct Ctx
     PreviewVideo *self;
     int generation;
     bool poster;
+    std::shared_ptr<std::atomic_bool> hardware = {};
+    gint64 offset = 0;
 };
 
 void freeCtx(gpointer data, GClosure *) { delete static_cast<Ctx *>(data); }
@@ -59,16 +65,76 @@ GstBusSyncReply onBus(GstBus *, GstMessage *message, gpointer data)
     return GST_BUS_DROP;
 }
 
+#ifdef NAOMI_PREVIEW_IRIS
+// Повторный STREAMON после FLUSH у Iris Gen1 может вернуть EBUSY. При перемотке
+// открываем новый конвейер и сдвигаем демультиплексор до подачи данных в Iris.
+// Пока не пришёл первый буфер, Matroska ещё может сбросить позицию в ноль.
+struct InitialSeek {
+    gint64 offset;
+    gulong probe = 0;
+};
+
+GstPadProbeReturn beforeFirstBuffer(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    auto *seek = static_cast<InitialSeek *>(data);
+    if (seek->probe)
+        return GST_PAD_PROBE_OK;
+    seek->probe = GST_PAD_PROBE_INFO_ID(info);
+    // FLUSH нельзя запускать в потоке, который он должен остановить.
+    gst_object_call_async(GST_OBJECT(pad), [](GstObject *object, gpointer arg) {
+        auto *pad = GST_PAD(object);
+        std::unique_ptr<InitialSeek> job(static_cast<InitialSeek *>(arg));
+        if (auto *demux = gst_pad_get_parent_element(pad)) {
+            if (!gst_element_seek_simple(demux, GST_FORMAT_TIME,
+                                         GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE), job->offset))
+                GST_ELEMENT_ERROR(demux, STREAM, FAILED, ("Невозможно перейти к позиции"), (nullptr));
+            gst_object_unref(demux);
+        }
+        gst_pad_remove_probe(pad, job->probe);
+    }, new InitialSeek(*seek));
+    return GST_PAD_PROBE_OK;
+}
+
+void demuxPad(GstElement *, GstPad *pad, gpointer data)
+{
+    auto *offset = static_cast<gint64 *>(data);
+    if (*offset > 0) {
+        gst_pad_add_probe(pad, GstPadProbeType(GST_PAD_PROBE_TYPE_BLOCK | GST_PAD_PROBE_TYPE_BUFFER),
+                          beforeFirstBuffer, new InitialSeek{*offset},
+                          [](gpointer arg) { delete static_cast<InitialSeek *>(arg); });
+        *offset = 0;
+    }
+}
+#endif
+
 // какой декодер выбрал конвейер — в журнал (проверкам: аппаратный ли)
 void onElementAdded(GstBin *, GstBin *, GstElement *element, gpointer data)
 {
     auto *c = static_cast<Ctx *>(data);
     GstElementFactory *f = gst_element_get_factory(element);
     const char *klass = f ? gst_element_factory_get_metadata(f, GST_ELEMENT_METADATA_KLASS) : nullptr;
+#ifdef NAOMI_PREVIEW_IRIS
+    if (c->offset && klass && strstr(klass, "Demuxer")) {
+        g_signal_connect_data(element, "pad-added", G_CALLBACK(demuxPad), new gint64(c->offset),
+                              [](gpointer arg, GClosure *) { delete static_cast<gint64 *>(arg); }, GConnectFlags(0));
+        c->offset = 0;
+    }
+#endif
+    if (klass && strstr(klass, "Decoder/Video") && c->hardware)
+        c->hardware->store(g_str_has_prefix(GST_OBJECT_NAME(f), "v4l2"));
     if (klass && strstr(klass, "Decoder/Video"))
         qCInfo(lcPreviewVideo, "видео: декодер %s%s", GST_OBJECT_NAME(f), c->poster ? " (первый кадр)" : "");
 }
 
+#ifdef NAOMI_PREVIEW_IRIS
+// Принимаем выравнивание Iris, чтобы V4L2 не перепаковывал каждую строку перед appsink.
+gboolean allocation(GstElement *, GstQuery *query, gpointer)
+{
+    gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
+    return TRUE;
+}
+using VideoMetaMirror = GstVideoMeta;
+#else
 // первый кадр — без декодеров Android: их запуск и есть та секунда (GstAutoplugSelectResult: 0 — пробовать, 2 — мимо)
 int skipAndroid(GstElement *, GstPad *, GstCaps *, GstElementFactory *factory, gpointer)
 {
@@ -96,6 +162,8 @@ struct VideoMetaMirror
     gsize offset[4];
     gint stride[4];
 };
+
+#endif
 
 // YUV → RGB по colorimetry кадра (GstVideoColorimetry: «bt709», «bt601», «jpeg» или «2:3:5:1» —
 // диапазон:матрица:передача:основные): матрица и диапазон; нет — BT.709 для HD, BT.601 для SD, ограниченный
@@ -172,6 +240,18 @@ static std::shared_future<bool> gstReady()
                     gst_object_unref(loaded);
                 gst_object_unref(f);
             }
+#ifdef NAOMI_PREVIEW_IRIS
+        // У postmarketOS V4L2 понижен до SECONDARY. Только внутри оболочки,
+        // только декодеры Iris. Явное отключение через NONE сохраняем.
+        for (const char *name : {"v4l2h264dec", "v4l2h265dec", "v4l2vp9dec"}) {
+            if (auto *factory = gst_element_factory_find(name)) {
+                auto *feature = GST_PLUGIN_FEATURE(factory);
+                if (gst_plugin_feature_get_rank(feature) != GST_RANK_NONE)
+                    gst_plugin_feature_set_rank(feature, GST_RANK_PRIMARY + 2);
+                gst_object_unref(factory);
+            }
+        }
+#else
         GList *decoders = gst_element_factory_list_get_elements(
             GST_ELEMENT_FACTORY_TYPE_DECODER | GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO, GST_RANK_NONE);
         for (GList *l = decoders; l; l = l->next)
@@ -181,6 +261,7 @@ static std::shared_future<bool> gstReady()
                 break;
             }
         gst_plugin_feature_list_free(decoders);
+#endif
         return true;
     }).share();
     return ready;
@@ -196,6 +277,7 @@ PreviewVideo::PreviewVideo(QObject *parent)
 
 PreviewVideo::~PreviewVideo()
 {
+    m_retiring.clear();  // дождаться последних вызовов из старых конвейеров
     // выход оболочки: конвейеры — сразу и здесь же, их потоки не должны пережить этот объект
     ++m_generation;
     for (GstElement *p : {m_play, m_poster})
@@ -211,22 +293,49 @@ void PreviewVideo::teardown(GstElement *pipeline)
 {
     if (!pipeline)
         return;
-    std::thread([pipeline] {
+    m_retiring.erase(std::remove_if(m_retiring.begin(), m_retiring.end(), [](auto &job) {
+        return job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }), m_retiring.end());
+    m_retiring.push_back(std::async(std::launch::async, [pipeline] {
         gst_element_set_state(pipeline, GST_STATE_NULL);
         gst_object_unref(pipeline);
-    }).detach();
+    }));
 }
 
 void PreviewVideo::open(const QString &path)
 {
-    close();
+    start(path, false);
+}
+
+void PreviewVideo::start(const QString &path, bool software, double resume, bool playing)
+{
+    if (m_play && path == m_path) {
+        // При повторе отпускаем последний кадр и ссылки обеих текстур на пул Iris.
+        // При перемотке оставляем кадр, если хватает памяти для двух пулов.
+        if ((m_ended || m_frameSize.width() >= 3840) && m_hardware->load()) {
+            m_retiringFrame = m_frame;
+            m_frame.reset();
+            emit frameChanged();
+        }
+        teardown(m_play);
+        m_play = nullptr;
+        m_tick.stop();
+    } else {
+        close();
+        m_duration = 0;
+    }
+    m_path = path;
+    m_software = software;
+    m_resume = resume;
+    m_hardware = std::make_shared<std::atomic_bool>(false);
     const bool ready = gstReady().get();
     ++m_generation;
     m_error.clear();
     m_ended = false;
     m_started = false;
-    m_position = m_duration = 0;
+    m_position = resume;
     m_openedUs = nowUs();
+    m_seekUs = 0;
     const QByteArray uri = QUrl::fromLocalFile(path).toEncoded();
 
     GstElement *play = ready ? gst_element_factory_make("playbin", nullptr) : nullptr;
@@ -247,15 +356,22 @@ void PreviewVideo::open(const QString &path)
                           GConnectFlags(0));
     g_signal_connect_data(sink, "new-preroll", G_CALLBACK(onNewPreroll), new Ctx{this, m_generation, false}, freeCtx,
                           GConnectFlags(0));
-    g_signal_connect_data(play, "deep-element-added", G_CALLBACK(onElementAdded), new Ctx{this, m_generation, false},
+#ifdef NAOMI_PREVIEW_IRIS
+    g_signal_connect(sink, "propose-allocation", G_CALLBACK(allocation), nullptr);
+#endif
+    g_signal_connect_data(play, "deep-element-added", G_CALLBACK(onElementAdded), new Ctx{this, m_generation, false, m_hardware,
+                                software ? 0 : gint64(resume * GST_SECOND)},
                           freeCtx, GConnectFlags(0));
     // GstPlayFlags: видео, звук, громкость — без субтитров, деинтерлейса и цветокоррекции
-    g_object_set(play, "uri", uri.constData(), "video-sink", sink, "flags", 0x1 | 0x2 | 0x10, nullptr);
+    constexpr unsigned forceSoftware = 0x1000;  // GST_PLAY_FLAG_FORCE_SW_DECODERS (playbin)
+    g_object_set(play, "uri", uri.constData(), "video-sink", sink, "flags",
+                 0x1 | 0x2 | 0x10 | (software ? forceSoftware : 0), nullptr);
     GstBus *bus = gst_element_get_bus(play);
     gst_bus_set_sync_handler(bus, onBus, new Ctx{this, m_generation, false}, freeCtxNotify);
     gst_object_unref(bus);
     m_play = play;
 
+#ifndef NAOMI_PREVIEW_IRIS
     // Первый кадр — программным декодером (uridecodebin без amc…): кадр на паузе, предкадром
     GstElement *poster = gst_pipeline_new(nullptr);
     GstElement *dec = gst_element_factory_make("uridecodebin", nullptr);
@@ -281,11 +397,35 @@ void PreviewVideo::open(const QString &path)
             if (e)
                 gst_object_unref(e);
     }
+#endif
     gst_caps_unref(nv12);
 
-    m_playing = gst_element_set_state(play, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE;
+    m_playing = playing;
+    activate(m_generation);
+}
+
+void PreviewVideo::activate(int generation)
+{
+    if (generation != m_generation || !m_play)
+        return;
+#ifdef NAOMI_PREVIEW_IRIS
+    // Не резервируем второй пул, пока драйвер ещё закрывает предыдущий.
+    // Ожидание ограничено и не блокирует интерфейс.
+    if (!m_software && nowUs() - m_openedUs < 500000 &&
+        (!m_retiringFrame.expired() || std::any_of(m_retiring.begin(), m_retiring.end(), [](auto &job) {
+            return job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+        }))) {
+        QTimer::singleShot(10, this, [this, generation] { activate(generation); });
+        return;
+    }
+#endif
+    const auto state = gst_element_set_state(m_play, m_playing ? GST_STATE_PLAYING : GST_STATE_PAUSED);
+    if (state == GST_STATE_CHANGE_FAILURE) {
+        onError(m_generation, QStringLiteral("Не удалось запустить видео"));
+        return;
+    }
     m_tick.start();
-    qCInfo(lcPreviewVideo, "видео: открываю %s", qPrintable(path));
+    qCInfo(lcPreviewVideo, "видео: открываю %s", qPrintable(m_path));
     emit stateChanged();
     emit positionChanged();
 }
@@ -320,6 +460,7 @@ void PreviewVideo::toggle()
         m_ended = false;
         m_playing = true;
         gst_element_seek_simple(m_play, GST_FORMAT_TIME, GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE), 0);
+        watchSeek(0);
     } else {
         m_playing = !m_playing;
     }
@@ -338,8 +479,12 @@ void PreviewVideo::seek(double fraction)
     gint64 duration = 0;
     if (!m_play || !gst_element_query_duration(m_play, GST_FORMAT_TIME, &duration) || duration <= 0)
         return;
+    const double target = qBound(0.0, fraction, 1.0) * double(duration) / GST_SECOND;
+    // Перемотка на месте и для Iris: с правкой ядра 0032 остановка и запуск очередей прошивку не роняют
+    // (docs/KERNEL.md, «Перемотка в раскодировщике»). Раньше для Iris открывался новый конвейер.
     gst_element_seek_simple(m_play, GST_FORMAT_TIME, GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
-                            gint64(qBound(0.0, fraction, 1.0) * double(duration)));
+                            gint64(target * GST_SECOND));
+    watchSeek(target);
     if (m_ended) {
         m_ended = false;
         emit stateChanged();
@@ -347,11 +492,35 @@ void PreviewVideo::seek(double fraction)
     updatePosition();
 }
 
+// Страховка перемотки на Iris: за три секунды не пришло ни одного нового кадра — повтор программно с того же места.
+// Зовётся сразу после перемотки: кадр, ждавший показа, — ещё старый, его не считаем.
+void PreviewVideo::watchSeek(double target)
+{
+    if (m_software || !m_hardware->load())
+        return;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (m_pending)
+            gst_sample_unref(m_pending);
+        m_pending = nullptr;
+    }
+    m_seekUs = nowUs();
+    m_seekTarget = target;
+}
+
 void PreviewVideo::updatePosition()
 {
     gint64 pos = 0, dur = 0;
     if (!m_play)
         return;
+    if (!m_started && !m_software && (m_hardware->load() || m_resume > 0) && nowUs() - m_openedUs > 3000000) {
+        onError(m_generation, QStringLiteral("Iris не вернул первый кадр"));
+        return;
+    }
+    if (m_seekUs && nowUs() - m_seekUs > 3000000) {
+        onError(m_generation, QStringLiteral("Iris не вернул кадр после перемотки"));
+        return;
+    }
     // раз в секунду, пока играет, — строка в журнал: кадров прислал декодер и дошло до стола
     if (const qint64 now = nowUs(); now - m_statFrom >= 1000000) {
         int arrived;
@@ -423,6 +592,11 @@ void PreviewVideo::onError(int generation, const QString &text)
 {
     if (generation != m_generation)
         return;
+    if (m_play && !m_software && (m_hardware->load() || m_resume > 0)) {
+        qCWarning(lcPreviewVideo, "Iris: %s, повтор программно", qPrintable(text));
+        start(m_path, true, m_resume > 0 ? m_resume : m_seekUs ? m_seekTarget : m_position, m_playing);
+        return;
+    }
     close();
     m_error = text;
     emit stateChanged();
@@ -485,6 +659,7 @@ void PreviewVideo::deliver()
     frame->strideY = strideY;
     frame->strideUV = strideUV;
     frame->serial = ++m_serial;
+    m_seekUs = 0;   // кадр после перемотки пришёл
     m_frame = frame;
     ++m_statShown;
     const qint64 ms = (nowUs() - m_openedUs) / 1000;
@@ -492,6 +667,11 @@ void PreviewVideo::deliver()
         qCInfo(lcPreviewVideo, "видео: первый кадр %dx%d через %lld мс", w, h, ms);
     if (!poster && !m_started) {
         m_started = true;
+        if (m_resume > 0 && m_software) {
+            gst_element_seek_simple(m_play, GST_FORMAT_TIME, GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
+                                    gint64(m_resume * GST_SECOND));
+        }
+        m_resume = 0;
         stopPoster();
         qCInfo(lcPreviewVideo, "видео: %dx%d, играет (через %lld мс)", w, h, ms);
     }

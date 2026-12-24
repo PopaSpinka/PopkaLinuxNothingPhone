@@ -447,14 +447,23 @@ Window {
         // User-Agent — как у Chrome той же версии, без «QtWebEngine/…»: с ним часть сайтов считает браузер странным.
         profile = proto.instance()
         webFilter.attach(profile)   // реклама и слежка — мимо (web_filter.h)
-        // YouTube — в H.264, а не в AV1: видео процессором, AV1 ему не по силам (scripts/youtube-h264.js)
-        const h264 = WebEngine.script()
-        h264.name = "naomi-youtube-h264"
-        h264.sourceUrl = webScripts + "/youtube-h264.js"
-        h264.injectionPoint = WebEngineScript.DocumentCreation
-        h264.worldId = WebEngineScript.MainWorld
-        h264.runsOnSubFrames = true
-        profile.userScripts.insert(h264)
+        // Iris поддерживает VP9 и H.264. Для программного декодирования оставляем H.264.
+        const codecs = WebEngine.script()
+        codecs.name = deskHwVideo ? "naomi-youtube-noav1" : "naomi-youtube-h264"
+        codecs.sourceUrl = webScripts + (deskHwVideo ? "/youtube-noav1.js" : "/youtube-h264.js")
+        codecs.injectionPoint = WebEngineScript.DocumentCreation
+        codecs.worldId = WebEngineScript.MainWorld
+        codecs.runsOnSubFrames = true
+        profile.userScripts.insert(codecs)
+        if (deskHwVideo) {
+            const hd = WebEngine.script()
+            hd.name = "naomi-youtube-hd"
+            hd.sourceUrl = webScripts + "/youtube-hd.js"
+            hd.injectionPoint = WebEngineScript.DocumentCreation
+            hd.worldId = WebEngineScript.MainWorld
+            hd.runsOnSubFrames = true
+            profile.userScripts.insert(hd)
+        }
         // сайт нарисовал первое содержимое — снять шторку (scripts/painted.js, Page.qml)
         const painted = WebEngine.script()
         painted.name = "naomi-painted"
@@ -462,6 +471,13 @@ Window {
         painted.injectionPoint = WebEngineScript.DocumentCreation
         painted.worldId = WebEngineScript.ApplicationWorld
         profile.userScripts.insert(painted)
+        // страница перестроилась под новый размер окна — столу (scripts/resized.js, Page.qml)
+        const resized = WebEngine.script()
+        resized.name = "naomi-resized"
+        resized.sourceUrl = webScripts + "/resized.js"
+        resized.injectionPoint = WebEngineScript.DocumentCreation
+        resized.worldId = WebEngineScript.ApplicationWorld
+        profile.userScripts.insert(resized)
         // полоса прокрутки страниц — «Нить», а не белая Chromium (scripts/scrollbar.js); у сайта своя — своя
         const scrollbar = WebEngine.script()
         scrollbar.name = "naomi-scrollbar"

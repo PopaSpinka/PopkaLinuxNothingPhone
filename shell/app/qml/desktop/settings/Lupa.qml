@@ -3,6 +3,7 @@
 // растягивает слой дисплея приставки, и показываются ×3 без сглаживания: пиксель монитора — квадрат 3 × 3. Примерно:
 // тянет видеочип телефона, а не приставки.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
@@ -21,7 +22,7 @@ Item {
         Rectangle { anchors.fill: parent; color: DeskStyle.surface }
         Text {
             x: 5 * l.frameK; y: 0
-            text: "Файлы"
+            text: Ui.Lang.t("Файлы", "Files")
             font.family: DeskStyle.sans
             font.pixelSize: Math.max(1, Math.round(15 * l.frameK))
             color: DeskStyle.text

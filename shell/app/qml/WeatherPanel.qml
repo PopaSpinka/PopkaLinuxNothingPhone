@@ -1,7 +1,7 @@
 // Панель главного экрана под полосой камеры: большие точечные часы слева, погода справа, шесть часов вперёд снизу.
 // Макет №5 «Две колонки» (shots/weather-variant5.html; выбор владельца 7 декабря 2026, без строки-подсказки и без
 // пунктира над часами). Дата и место — в самой полосе камеры (StatusBar.qml, home). Данные — Weather (Naomi.Ui).
-// Точки (часы, значки) рисует один Canvas: перерисовка — раз в минуту и когда пришла погода, не по кадрам.
+// Точки рисуют два Canvas: часы — раз в минуту, значки погоды — когда пришла погода; не по кадрам.
 // Размеры — с макета: 1 точка макета = 393/360 точки экрана. Всё вместе крупнее в k раз (sx(), sy(), sk(), sf()): ряд значков
 // шести часов от поля до поля — Theme.margin слева и справа, как у кнопок внизу (просьба владельца 7 декабря 2026;
 // было ~20 слева и ~50 справа). Растягивается от низа полосы камеры (y 50), не сдвигая её.
@@ -39,44 +39,72 @@ Item {
     width: parent ? parent.width : 393
     height: sy(hoursY + 70)
 
+    // Точки одного цвета, прозрачности и радиуса — одним контуром и одной закраской: закраска каждой точки отдельно
+    // (сотни вызовов fill) стоила ~50 мс процессора на перерисовку. list — [[x, y], …]
+    function fillDots(ctx, list, r, color, a) {
+        if (!list.length) return
+        ctx.globalAlpha = a
+        ctx.fillStyle = color
+        ctx.beginPath()
+        for (const d of list) { ctx.moveTo(d[0] + r, d[1]); ctx.arc(d[0], d[1], r, 0, 2 * Math.PI) }
+        ctx.fill()
+    }
+
+    // Часы — свой маленький холст: раз в минуту перерисовывается только он (~сотня точек), а не значки погоды
+    // (до тысячи точек). Оболочка рисует в одном потоке и телефон, и рабочий стол: общая перерисовка раз в минуту
+    // занимала поток на ~50 мс и стоила столу на мониторе четырёх кадров подряд (14 декабря 2026, docs/DESKTOP.md)
     Canvas {
-        id: dots
-        anchors.fill: parent
-        readonly property var deps: [root.clock, root.wx, Theme.amber, Theme.text, root.colX, root.k]
+        id: clockDots
+        x: root.sx(root.clockX) - 2; y: root.sy(root.clockY) - 2
+        width: root.sk(root.dotW(root.clock, root.cp)) + 4; height: root.sk(7 * root.cp) + 4
+        readonly property var deps: [root.clock, Theme.text, root.k]
         onDepsChanged: requestPaint()
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            // координаты ниже — макетные: перевод в экранные (sx, sy) — одним преобразованием холста
-            ctx.translate(root.sx(0), root.sy(0)); ctx.scale(root.k, root.k)
-            const dot = (x, y, r, color, a) => {
-                ctx.globalAlpha = a
-                ctx.fillStyle = color
-                ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill()
-            }
-            // часы
-            let cx = root.clockX
+            ctx.translate(2, 2); ctx.scale(root.k, root.k)   // макетные координаты от левого верха часов
+            const list = []
+            let cx = 0
             for (const ch of root.clock) {
                 const g = Weather.font5x7[ch]
                 if (!g) { cx += 3 * root.cp; continue }
                 for (let i = 0; i < 7; i++) for (let j = 0; j < g[i].length; j++)
-                    if (g[i][j] === "#") dot(cx + j * root.cp + root.cp / 2, root.clockY + i * root.cp + root.cp / 2, root.cr, Theme.text, 1)
+                    if (g[i][j] === "#") list.push([cx + j * root.cp + root.cp / 2, i * root.cp + root.cp / 2])
                 cx += (g[0].length + 1) * root.cp
             }
-            // значок 12 × 12: шаг p, левый верх (x, y)
+            root.fillDots(ctx, list, root.cr, Theme.text, 1)
+            ctx.globalAlpha = 1
+        }
+    }
+
+    // Значки погоды: перерисовка — когда пришла погода (или сменилась ширина часов: правая колонка стоит за ними)
+    Canvas {
+        id: dots
+        anchors.fill: parent
+        readonly property var deps: [root.wx, Theme.amber, Theme.text, root.colX, root.k]
+        onDepsChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            if (!root.wx) return
+            // координаты ниже — макетные: перевод в экранные (sx, sy) — одним преобразованием холста
+            ctx.translate(root.sx(0), root.sy(0)); ctx.scale(root.k, root.k)
+            // значок 12 × 12: шаг p, левый верх (x, y); точки копятся по виду (радиус, цвет, прозрачность)
+            const groups = {}
             const icon = (code, day, x, y, p) => {
                 const g = Weather.icon(code, day, root.phase), r = p * 0.38
                 for (let j = 0; j < 12; j++) for (let i = 0; i < 12; i++) {
                     const v = g[j][i]
                     if (v === 0) continue
-                    dot(x + i * p + p / 2, y + j * p + p / 2, v >= 1 ? r : r * 0.8, v === 2 ? Theme.amber : Theme.text,
-                        v >= 1 ? 1 : v === 0.25 ? 0.3 : 0.1)
+                    const rr = v >= 1 ? r : r * 0.8, amber = v === 2, a = v >= 1 ? 1 : v === 0.25 ? 0.3 : 0.1
+                    const key = rr + "|" + amber + "|" + a
+                    if (!groups[key]) groups[key] = { r: rr, color: amber ? Theme.amber : Theme.text, a: a, list: [] }
+                    groups[key].list.push([x + i * p + p / 2, y + j * p + p / 2])
                 }
             }
-            if (root.wx) {
-                icon(root.wx.code, root.wx.day, root.colX, 59, 1.75)
-                root.wx.hours.forEach((h, i) => icon(h.code, h.day, 19.6 + i * 60, root.hoursY + 17.5, 1.96))
-            }
+            icon(root.wx.code, root.wx.day, root.colX, 59, 1.75)
+            root.wx.hours.forEach((h, i) => icon(h.code, h.day, 19.6 + i * 60, root.hoursY + 17.5, 1.96))
+            for (const key in groups) root.fillDots(ctx, groups[key].list, groups[key].r, groups[key].color, groups[key].a)
             ctx.globalAlpha = 1
         }
     }

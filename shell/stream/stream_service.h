@@ -46,6 +46,8 @@ class StreamService : public QObject
     // Экран без дока у приставки: стол без панели и окон, одни обои (ставит служба, рисует стол — QML); уходят и
     // возвращаются анимацией, если awayAnimated, иначе — сразу (начало сеанса приставки)
     Q_PROPERTY(bool deskAway READ deskAway NOTIFY deskAwayChanged)
+    // на столе идёт движение (мышь, окно): то, что терпит, интерфейс откладывает до покоя (DeskBattery.qml)
+    Q_PROPERTY(bool deskMoving READ deskMoving NOTIFY deskMovingChanged)
     Q_PROPERTY(bool awayAnimated READ awayAnimated NOTIFY awayAnimatedChanged)
     // настройки мыши стола (окно «Настройки» → «Мышь», хранит стол — QML): зрителю сообщением Mouse — курсор и колесо
     // считает приставка (docs/DESKTOP.md, «Настройки»); ключи — как в сообщении, значения — числа (булевы — 0 и 1)
@@ -101,6 +103,8 @@ public:
     double mbps() const { return m_mbps; }
     double encodeMs() const { return m_encodeMs; }
     bool desktop() const { return m_source == Desktop; }
+    // стол движется: идут такты зрителя (и ещё 3 с) — на это время оболочка просит пол частот ядер (main_mainline.cpp)
+    bool deskMoving() const { return m_gpuFast; }
     QString route() const { return m_route; }
     bool audio() const { return m_audio; }
     bool sendAudio() const { return m_sendAudio; }
@@ -146,6 +150,7 @@ public:
 
 signals:
     void changed();
+    void deskMovingChanged();
     void activity();   // ввод зрителя мимо окна (клавиши): для гашения экрана
     void volumeKey(int step);   // клавиша громкости зрителя на столе: +1, −1, 0 — «без звука»
     // скриншот стола (docs/DESKTOP.md, «Скриншоты»): 3 — Shift+Alt+3, 4 — Shift+Alt+4, 0 — Esc при прицеле
@@ -189,6 +194,11 @@ private:
     void onDesktopSize(QSize logical, double scale);
     void onDesktopFps(int fps, bool named);   // named — частоту назвал зритель (Want), а не по умолчанию
     void onTick(uint64_t value);
+    void paceDesktop();
+    QTimer m_pace;
+    int m_periodUs = 0;
+    int64_t m_nextFrameUs = 0, m_lastArrivalUs = 0;
+    uint64_t m_pendingEcho = 0;
     void onAudioViewer(bool on);
     // зрители с экраном без дока есть (Want lock); fresh — стол до того никто не смотрел: он начинает без панели и окон
     void onLockViewer(bool on, bool fresh);

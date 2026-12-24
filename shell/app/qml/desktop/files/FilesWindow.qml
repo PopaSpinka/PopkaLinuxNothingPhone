@@ -7,6 +7,7 @@
 // Данные — naomiFiles (FilesService) и FilesModel (shell/files).
 import QtQuick
 import Naomi.Files
+import Naomi.Ui as Ui
 import ".."
 
 DeskWindow {
@@ -32,10 +33,6 @@ DeskWindow {
     readonly property Item view: listMode ? listView : gridView
 
     function flag(v) { return v === true || v === "true" }
-    function plural(n, one, few, many) {
-        const m10 = n % 10, m100 = n % 100
-        return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many
-    }
     function fileUrl(path) { return "file://" + encodeURIComponent(path).replace(/%2F/g, "/") }
     function dimA(a) { return Qt.rgba(DeskStyle.dim.r, DeskStyle.dim.g, DeskStyle.dim.b, a) }
     function badA(a) { return Qt.rgba(DeskStyle.bad.r, DeskStyle.bad.g, DeskStyle.bad.b, a) }
@@ -381,10 +378,10 @@ DeskWindow {
         const it = files.get(row)
         if (it.isDir)
             go(it.path)
-        else if (naomiPreview.previewable(it.path))
+        else if (typeof naomiPreview !== "undefined" && naomiPreview.previewable(it.path))
             desk.openPreview(fw, it.path)   // фото и видео — «Просмотр»
         else
-            say("НЕЧЕМ ОТКРЫТЬ")
+            say(Ui.Lang.t("НЕЧЕМ ОТКРЫТЬ", "NOTHING TO OPEN IT WITH"))
     }
     function openSelected() {
         const rows = []
@@ -455,12 +452,12 @@ DeskWindow {
         if (p)
             selectLater(p, true)
         else
-            say("НЕ ВЫШЛО")
+            say(Ui.Lang.t("НЕ ВЫШЛО", "FAILED"))
     }
     function setWallpaper(path) {
         naomiFiles.setWallpaper(path)
         if (naomiFiles.lastError())
-            say("НЕ ВЫШЛО")
+            say(Ui.Lang.t("НЕ ВЫШЛО", "FAILED"))
     }
     function dropInto(paths, place) {
         if (!paths.length)
@@ -471,7 +468,7 @@ DeskWindow {
         } else if (place === "starred:") {
             naomiFiles.setStarred(paths, true)
         } else if (insideSelf(paths, place)) {
-            say("В САМУ СЕБЯ НЕЛЬЗЯ")
+            say(Ui.Lang.t("В САМУ СЕБЯ НЕЛЬЗЯ", "CANNOT MOVE INTO ITSELF"))
         } else if (!paths.every(p => naomiFiles.parentOf(p) === place)) {
             naomiFiles.drop(paths, place)
         }
@@ -517,27 +514,27 @@ DeskWindow {
         const first = files.get(files.indexOf(paths[0]))
         let items = []
         if (files.trash) {
-            items = [{ label: "Восстановить", run: () => naomiFiles.restore(paths) },
-                     { label: "Удалить навсегда", run: () => fw.askForever(paths) },
+            items = [{ label: Ui.Lang.t("Восстановить", "Restore"), run: () => naomiFiles.restore(paths) },
+                     { label: Ui.Lang.t("Удалить навсегда", "Delete permanently"), run: () => fw.askForever(paths) },
                      { sep: true },
-                     { label: "Очистить корзину", run: () => confirm.ask("empty", []) }]
+                     { label: Ui.Lang.t("Очистить корзину", "Empty Trash"), run: () => confirm.ask("empty", []) }]
         } else {
-            items.push({ label: "Открыть", run: () => fw.openSelected() })
+            items.push({ label: Ui.Lang.t("Открыть", "Open"), run: () => fw.openSelected() })
             if (first.isDir && n === 1)
-                items.push({ label: "Открыть в новом окне", run: () => fw.openWindow(first.path) })
+                items.push({ label: Ui.Lang.t("Открыть в новом окне", "Open in new window"), run: () => fw.openWindow(first.path) })
             items.push({ sep: true },
-                       { label: naomiFiles.isStarred(first.path) ? "Убрать из избранного" : "В избранное",
+                       { label: naomiFiles.isStarred(first.path) ? Ui.Lang.t("Убрать из избранного", "Remove from Starred") : Ui.Lang.t("В избранное", "Add to Starred"),
                          run: () => naomiFiles.setStarred(paths, !naomiFiles.isStarred(first.path)) })
             if (first.isDir && n === 1)
-                items.push({ label: "Закрепить слева", run: () => naomiFiles.pin(first.path) })
+                items.push({ label: Ui.Lang.t("Закрепить слева", "Pin to sidebar"), run: () => naomiFiles.pin(first.path) })
             items.push({ sep: true },
-                       { label: "Копировать", run: () => naomiFiles.clipboardPut(paths, false) },
-                       { label: "Вырезать", run: () => naomiFiles.clipboardPut(paths, true) })
+                       { label: Ui.Lang.t("Копировать", "Copy"), run: () => naomiFiles.clipboardPut(paths, false) },
+                       { label: Ui.Lang.t("Вырезать", "Cut"), run: () => naomiFiles.clipboardPut(paths, true) })
             if (n === 1 && !files.starredPlace)
-                items.push({ label: "Переименовать", run: () => fw.startRename(first.path) })
+                items.push({ label: Ui.Lang.t("Переименовать", "Rename"), run: () => fw.startRename(first.path) })
             if (n === 1 && first.image)
-                items.push({ sep: true }, { label: "Сделать фоном рабочего стола", run: () => fw.setWallpaper(first.path) })
-            items.push({ sep: true }, { label: "В корзину", run: () => { naomiFiles.trash(paths); undoTimer.restart() } })
+                items.push({ sep: true }, { label: Ui.Lang.t("Сделать фоном рабочего стола", "Set as desktop wallpaper"), run: () => fw.setWallpaper(first.path) })
+            items.push({ sep: true }, { label: Ui.Lang.t("В корзину", "Move to Trash"), run: () => { naomiFiles.trash(paths); undoTimer.restart() } })
         }
         menu.popup(x, y, items)
     }
@@ -545,16 +542,16 @@ DeskWindow {
         let items = []
         if (files.trash) {
             if (files.count > 0)
-                items = [{ label: "Очистить корзину", run: () => confirm.ask("empty", []) }]
+                items = [{ label: Ui.Lang.t("Очистить корзину", "Empty Trash"), run: () => confirm.ask("empty", []) }]
         } else if (realDir) {
             if (naomiFiles.undoWhat)
-                items.push({ label: "Отменить: " + naomiFiles.undoWhat.toLowerCase(), run: () => naomiFiles.undo() },
+                items.push({ label: Ui.Lang.t("Отменить: ", "Undo: ") + naomiFiles.undoWhat.toLowerCase(), run: () => naomiFiles.undo() },
                            { sep: true })
-            items.push({ label: "Новая папка", run: () => fw.newFolder() })
+            items.push({ label: Ui.Lang.t("Новая папка", "New folder"), run: () => fw.newFolder() })
             if (naomiFiles.hasClipboard)
-                items.push({ label: "Вставить", run: () => fw.paste() })
+                items.push({ label: Ui.Lang.t("Вставить", "Paste"), run: () => fw.paste() })
             items.push({ sep: true },
-                       { label: files.showHidden ? "Спрятать скрытые" : "Показать скрытые", run: () => fw.toggleHidden() })
+                       { label: files.showHidden ? Ui.Lang.t("Спрятать скрытые", "Hide hidden files") : Ui.Lang.t("Показать скрытые", "Show hidden files"), run: () => fw.toggleHidden() })
         }
         if (items.length)
             menu.popup(x, y, items)
@@ -562,11 +559,11 @@ DeskWindow {
     function placeMenu(x, y, place, pinned) {
         let items = []
         if (place !== "starred:" && place !== "trash:")
-            items.push({ label: "Открыть в новом окне", run: () => fw.openWindow(place) })
+            items.push({ label: Ui.Lang.t("Открыть в новом окне", "Open in new window"), run: () => fw.openWindow(place) })
         if (pinned)
-            items.push({ label: "Открепить", run: () => naomiFiles.unpin(place) })
+            items.push({ label: Ui.Lang.t("Открепить", "Unpin"), run: () => naomiFiles.unpin(place) })
         if (place === "trash:")
-            items.push({ label: "Очистить корзину", run: () => confirm.ask("empty", []) })
+            items.push({ label: Ui.Lang.t("Очистить корзину", "Empty Trash"), run: () => confirm.ask("empty", []) })
         if (items.length)
             menu.popup(x, y, items)
     }
@@ -725,7 +722,12 @@ DeskWindow {
                             Text {
                                 id: label
                                 anchors.centerIn: parent
-                                text: crumb.modelData.label
+                                // корень пути служба отдаёт по-русски (files_service.cpp, crumbs) — перевод здесь
+                                readonly property var rootNames: ({ "ДОМ": "HOME", "СИСТЕМА": "SYSTEM",
+                                                                    "ИЗБРАННОЕ": "STARRED", "КОРЗИНА": "TRASH" })
+                                text: crumb.root && rootNames[crumb.modelData.label]
+                                      ? Ui.Lang.t(crumb.modelData.label, rootNames[crumb.modelData.label])
+                                      : crumb.modelData.label
                                 font.family: crumb.root ? DeskStyle.mono : DeskStyle.sans
                                 font.pixelSize: crumb.root ? 12 : 14
                                 font.letterSpacing: crumb.root ? 2 : 0
@@ -774,7 +776,7 @@ DeskWindow {
                     Component.onCompleted: selectAll()
                     Text {
                         visible: !input.text
-                        text: "путь к папке"
+                        text: Ui.Lang.t("путь к папке", "folder path")
                         font: input.font
                         color: DeskStyle.dim
                     }
@@ -785,7 +787,7 @@ DeskWindow {
                             fw.go(t)
                             keys.forceActiveFocus()
                         } else {
-                            fw.say("НЕТ ТАКОЙ ПАПКИ")
+                            fw.say(Ui.Lang.t("НЕТ ТАКОЙ ПАПКИ", "NO SUCH FOLDER"))
                         }
                     }
                     onActiveFocusChanged: if (!activeFocus) Qt.callLater(() => { pathEdit.active = false })
@@ -835,13 +837,13 @@ DeskWindow {
             id: sideCol
             y: 16
             width: parent.width
-            SidePlate { num: "01"; title: "МЕСТА" }
+            SidePlate { num: "01"; title: Ui.Lang.t("МЕСТА", "PLACES") }
             Item { width: 1; height: 6 }
-            PlaceRow { label: "Дом"; place: naomiFiles.home }
-            PlaceRow { label: "Избранное"; place: "starred:"; count: naomiFiles.starred.length ? String(naomiFiles.starred.length) : "" }
-            PlaceRow { label: "Корзина"; place: "trash:"; count: naomiFiles.trashCount ? String(naomiFiles.trashCount) : "" }
+            PlaceRow { label: Ui.Lang.t("Дом", "Home"); place: naomiFiles.home }
+            PlaceRow { label: Ui.Lang.t("Избранное", "Starred"); place: "starred:"; count: naomiFiles.starred.length ? String(naomiFiles.starred.length) : "" }
+            PlaceRow { label: Ui.Lang.t("Корзина", "Trash"); place: "trash:"; count: naomiFiles.trashCount ? String(naomiFiles.trashCount) : "" }
             Item { width: 1; height: 18 }
-            SidePlate { num: "02"; title: "СВОИ" }
+            SidePlate { num: "02"; title: Ui.Lang.t("СВОИ", "PINNED") }
             Item { width: 1; height: 6 }
             Repeater {
                 model: naomiFiles.bookmarks
@@ -856,7 +858,7 @@ DeskWindow {
                 visible: naomiFiles.bookmarks.length === 0
                 x: 28
                 topPadding: 2
-                text: "правый клик по папке —\nзакрепить слева"
+                text: Ui.Lang.t("правый клик по папке —\nзакрепить слева", "right-click a folder —\npin to sidebar")
                 font.family: DeskStyle.mono
                 font.pixelSize: 11
                 color: DeskStyle.dim
@@ -929,6 +931,7 @@ DeskWindow {
 
         // ---------- плитка ----------
         GridView {
+            boundsBehavior: Flickable.StopAtBounds   // без штатного отскока Qt (правило владельца)
             id: gridView
             visible: !fw.listMode
             x: 16
@@ -1053,8 +1056,9 @@ DeskWindow {
                         id: col
                         required property string modelData
                         required property int index
-                        readonly property string title: index === 0 ? "ИМЯ" : index === 1 ? "ТИП"
-                                                      : index === 2 ? (files.trash ? "УДАЛЁН" : "СОЗДАН") : "РАЗМЕР"
+                        readonly property string title: index === 0 ? Ui.Lang.t("ИМЯ", "NAME") : index === 1 ? Ui.Lang.t("ТИП", "KIND")
+                                                      : index === 2 ? (files.trash ? Ui.Lang.t("УДАЛЁН", "DELETED") : Ui.Lang.t("СОЗДАН", "CREATED"))
+                                                      : Ui.Lang.t("РАЗМЕР", "SIZE")
                         x: index === 0 ? 0 : listBox.nameW + listBox.colOff[index]
                         y: 6
                         width: index === 0 ? listBox.nameW : listBox.colW[index]
@@ -1097,6 +1101,7 @@ DeskWindow {
                 }
             }
             ListView {
+                boundsBehavior: Flickable.StopAtBounds   // без штатного отскока Qt (правило владельца)
                 id: listView
                 y: header.height
                 width: parent.width
@@ -1283,8 +1288,8 @@ DeskWindow {
         Text {
             anchors.centerIn: parent
             visible: files.count === 0
-            text: !files.readable ? "НЕТ ДОСТУПА" : files.trash ? "КОРЗИНА ПУСТА"
-                : files.starredPlace ? "В ИЗБРАННОМ ПУСТО" : "ПАПКА ПУСТА"
+            text: !files.readable ? Ui.Lang.t("НЕТ ДОСТУПА", "NO ACCESS") : files.trash ? Ui.Lang.t("КОРЗИНА ПУСТА", "TRASH IS EMPTY")
+                : files.starredPlace ? Ui.Lang.t("В ИЗБРАННОМ ПУСТО", "NOTHING STARRED") : Ui.Lang.t("ПАПКА ПУСТА", "FOLDER IS EMPTY")
             font.family: DeskStyle.mono
             font.pixelSize: 13
             font.letterSpacing: 3
@@ -1318,17 +1323,17 @@ DeskWindow {
             return s
         }
         function sizeText(b) {
-            const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"]
+            const units = Ui.Lang.en ? ["B", "KB", "MB", "GB", "TB"] : ["Б", "КБ", "МБ", "ГБ", "ТБ"]
             let u = 0
             while (b >= 1000 && u < units.length - 1) { b /= 1000; ++u }
-            return (u === 0 ? String(b) : b.toFixed(b < 10 ? 1 : 0).replace(".", ",")) + " " + units[u]
+            return (u === 0 ? String(b) : Ui.Lang.num(b, b < 10 ? 1 : 0)) + " " + units[u]
         }
         StatusText {
             id: countText
             x: 14
             color: DeskStyle.muted
-            text: fw.selCount === 0 ? files.count + " " + fw.plural(files.count, "ОБЪЕКТ", "ОБЪЕКТА", "ОБЪЕКТОВ")
-                : "ВЫДЕЛЕНО " + fw.selCount + " ИЗ " + files.count + (statusBar.selSize > 0 ? " · " + statusBar.sizeText(statusBar.selSize) : "")
+            text: fw.selCount === 0 ? files.count + " " + Ui.Lang.n(files.count, "ОБЪЕКТ", "ОБЪЕКТА", "ОБЪЕКТОВ", "ITEM", "ITEMS")
+                : Ui.Lang.t("ВЫДЕЛЕНО ", "SELECTED ") + fw.selCount + Ui.Lang.t(" ИЗ ", " OF ") + files.count + (statusBar.selSize > 0 ? " · " + statusBar.sizeText(statusBar.selSize) : "")
         }
         StatusText {
             anchors.right: statusAction.visible ? statusAction.left : parent.right
@@ -1345,7 +1350,7 @@ DeskWindow {
             visible: busy || (naomiFiles.canUndo && undoTimer.running)
             anchors.right: parent.right
             anchors.rightMargin: 14 + 6
-            text: busy ? "ОСТАНОВИТЬ" : "ОТМЕНИТЬ"
+            text: busy ? Ui.Lang.t("ОСТАНОВИТЬ", "STOP") : Ui.Lang.t("ОТМЕНИТЬ", "UNDO")
             color: actionMouse.containsMouse ? DeskStyle.text : DeskStyle.amber
             MouseArea {
                 id: actionMouse
@@ -1371,7 +1376,7 @@ DeskWindow {
     onCursorChanged: if (cursor >= 0 && desk) desk.previewFollow(fw, files.pathAt(cursor))
     function previewNeighbour(path, d) {   // следующее фото или видео от path (d = ±1), "" — дальше нет
         for (let i = files.indexOf(path) + d; i >= 0 && i < files.count; i += d)
-            if (!files.isDirAt(i) && naomiPreview.previewable(files.pathAt(i)))
+            if (!files.isDirAt(i) && typeof naomiPreview !== "undefined" && naomiPreview.previewable(files.pathAt(i)))
                 return files.pathAt(i)
         return ""
     }
@@ -1459,7 +1464,7 @@ DeskWindow {
                         id: kicker
                         x: bang.implicitWidth + 8
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "НАВСЕГДА"
+                        text: Ui.Lang.t("НАВСЕГДА", "PERMANENTLY")
                         font.family: DeskStyle.mono
                         font.pixelSize: 11
                         font.letterSpacing: 2.4
@@ -1480,12 +1485,12 @@ DeskWindow {
                     text: {
                         const n = confirm.paths.length
                         if (confirm.kind === "empty")
-                            return "Очистить корзину?"
+                            return Ui.Lang.t("Очистить корзину?", "Empty Trash?")
                         if (n === 1) {
                             const i = files.indexOf(confirm.paths[0])
-                            return "Удалить «" + (i >= 0 ? files.get(i).name : confirm.paths[0].split("/").pop()) + "» навсегда?"
+                            return Ui.Lang.t("Удалить «", "Delete “") + (i >= 0 ? files.get(i).name : confirm.paths[0].split("/").pop()) + Ui.Lang.t("» навсегда?", "” permanently?")
                         }
-                        return "Удалить навсегда " + n + " " + fw.plural(n, "объект", "объекта", "объектов") + "?"
+                        return Ui.Lang.t("Удалить навсегда ", "Permanently delete ") + n + " " + Ui.Lang.n(n, "объект", "объекта", "объектов", "item", "items") + "?"
                     }
                     font.family: DeskStyle.sans
                     font.pixelSize: 16
@@ -1495,8 +1500,8 @@ DeskWindow {
                 Text {
                     width: parent.width
                     wrapMode: Text.WordWrap
-                    text: confirm.kind === "empty" ? "Всё, что в ней лежит, удалится — вернуть будет нельзя."
-                                                   : "В корзину не попадёт — вернуть будет нельзя."
+                    text: confirm.kind === "empty" ? Ui.Lang.t("Всё, что в ней лежит, удалится — вернуть будет нельзя.", "Everything in it will be deleted — this cannot be undone.")
+                                                   : Ui.Lang.t("В корзину не попадёт — вернуть будет нельзя.", "It will not go to Trash — this cannot be undone.")
                     font.family: DeskStyle.sans
                     font.pixelSize: 13
                     color: DeskStyle.muted
@@ -1506,8 +1511,8 @@ DeskWindow {
                     anchors.right: parent.right
                     spacing: 10
                     Repeater {
-                        model: [{ label: "ОТМЕНА", danger: false },
-                                { label: confirm.kind === "empty" ? "ОЧИСТИТЬ" : "УДАЛИТЬ", danger: true }]
+                        model: [{ label: Ui.Lang.t("ОТМЕНА", "CANCEL"), danger: false },
+                                { label: confirm.kind === "empty" ? Ui.Lang.t("ОЧИСТИТЬ", "EMPTY") : Ui.Lang.t("УДАЛИТЬ", "DELETE"), danger: true }]
                         delegate: Rectangle {
                             id: cb
                             required property var modelData

@@ -2,6 +2,7 @@
 // крутить колесо к себе: вниз — обычное направление, вверх — обратное (как пальцем по экрану); поворот — 200 мс без
 // отскока. Координаты — в поле 200 × 150, линии 1,5.
 import QtQuick
+import Naomi.Ui as Ui
 import QtQuick.Shapes
 import ".."
 
@@ -64,7 +65,7 @@ Item {
             font.letterSpacing: 11 * 0.08
             color: DeskStyle.dim
         }
-        Caption { cx: 46; text: "К СЕБЕ" }
-        Caption { cx: 151; text: "СТРАНИЦА" }
+        Caption { cx: 46; text: Ui.Lang.t("К СЕБЕ", "TOWARD YOU") }
+        Caption { cx: 151; text: Ui.Lang.t("СТРАНИЦА", "PAGE") }
     }
 }

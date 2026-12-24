@@ -424,15 +424,36 @@ void Wifi::HoldAwake(bool on)
 // телефона до роутера со сбережением — в среднем 18,5 мс (до 52), без него — 4 мс (до 9).
 void Wifi::applyPowerSave()
 {
+    // Не запускать две команды одновременно: при смене зрителя важен последний запрос.
+    if (m_powerBusy) {
+        m_powerPending = true;
+        return;
+    }
+    m_powerBusy = true;
+    m_powerPending = false;
     const bool awake = !m_holders.isEmpty();
     auto *p = new QProcess(this);
-    connect(p, &QProcess::finished, this, [p, awake](int code) {
-        if (code != 0)
-            qCWarning(lcWifi, "iw power_save %s: %s", awake ? "off" : "on", p->readAllStandardError().trimmed().constData());
+    auto done = [this, p, awake](bool ok) {
+        if (!ok) {
+            QByteArray reason = p->readAllStandardError().trimmed();
+            if (reason.isEmpty())
+                reason = p->errorString().toUtf8();
+            qCWarning(lcWifi, "iw power_save %s: %s", awake ? "off" : "on", reason.constData());
+        } else if (awake != this->awake()) {
+            qCInfo(lcWifi, "радио без сна: %s", awake ? "да" : "нет");
+            set("Awake", awake);
+        }
         p->deleteLater();
+        m_powerBusy = false;
+        if (m_powerPending)
+            applyPowerSave();
+    };
+    connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            done(false);   // finished не придёт
+    });
+    connect(p, &QProcess::finished, this, [done](int code, QProcess::ExitStatus status) {
+        done(status == QProcess::NormalExit && code == 0);
     });
     p->start(QStringLiteral("/usr/sbin/iw"), {"dev", wifiIface(), "set", "power_save", awake ? "off" : "on"});
-    if (awake != prop("Awake").toBool())
-        qCInfo(lcWifi, "радио без сна: %s", awake ? "да" : "нет");
-    set("Awake", awake);
 }

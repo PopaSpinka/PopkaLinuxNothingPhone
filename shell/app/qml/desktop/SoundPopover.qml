@@ -7,6 +7,7 @@
 // до 0,99 и тает. Эквалайзер — с первого кадра окна, вместе с ним: звук «Динамиков» он берёт у трансляции (stream),
 // столбики уже на месте; закрывается — столбики стоят и тают с окном.
 import QtQuick
+import Naomi.Ui as Ui
 import Naomi.Desk
 
 Item {
@@ -70,7 +71,7 @@ Item {
         x: 16; y: 14
         width: 256
         num: "01"
-        title: "ЗВУК"
+        title: Ui.Lang.t("ЗВУК", "SOUND")
         value: pop.available ? pop.volume + "%" : ""
         valueColor: pop.muted ? DeskStyle.dim : DeskStyle.text
         reserve: 24 + pop.muteW
@@ -136,7 +137,7 @@ Item {
         font.family: DeskStyle.mono
         font.pixelSize: 13
         font.letterSpacing: 0.52
-        text: "выход звука не найден"
+        text: Ui.Lang.t("выход звука не найден", "no sound output found")
         color: DeskStyle.muted
     }
 

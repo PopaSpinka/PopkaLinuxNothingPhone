@@ -6,6 +6,7 @@
 // зарядилась до 100 % и вход зарядки (или с каких пор от батареи). Модуль 348 точек, как монитор системы; появляется,
 // как окно звука; щелчок мимо или по значку ещё раз — закрыть. Данные — DeskBattery (naomid Sample и History).
 import QtQuick
+import Naomi.Ui as Ui
 
 Item {
     id: pop
@@ -49,17 +50,18 @@ Item {
     readonly property bool ready: s.chargeMah !== undefined
     readonly property string dimC: "" + DeskStyle.dim
     function u(t) { return ' <font color="' + dimC + '">' + t + "</font>" }       // единица — через пробел
-    function grp(v) { return String(Math.round(Math.abs(v))).replace(/\B(?=(\d{3})+(?!\d))/g, " ") }
+    function grp(v) { return String(Math.round(Math.abs(v))).replace(/\B(?=(\d{3})+(?!\d))/g, Ui.Lang.en ? "," : " ") }
     function sgn(v) { return v >= 0.5 ? "+" : v <= -0.5 ? "−" : "" }
-    function fx(v, d) { return v.toFixed(d).replace(".", ",") }
+    function fx(v, d) { return Ui.Lang.num(v, d) }
     function clock(t) {   // как часы панели: 6:52 PM
         const d = new Date(t * 1000), h = d.getHours(), m = d.getMinutes()
         return (h % 12 === 0 ? 12 : h % 12) + ":" + (m < 10 ? "0" : "") + m + (h < 12 ? " AM" : " PM")
     }
     readonly property var f: battery.forecast
     readonly property real watts: battery.currentMa * (s.voltageMv || 0) / 1e6
-    readonly property string stateText: battery.low ? "МАЛО ЗАРЯДА" : !battery.plugged ? "ОТ БАТАРЕИ"
-                                  : f.kind === "short" ? "ДОК НЕ УСПЕВАЕТ" : battery.percent >= 100 ? "НА ЗАРЯДКЕ" : "ЗАРЯЖАЕТСЯ"
+    readonly property string stateText: battery.low ? Ui.Lang.t("МАЛО ЗАРЯДА", "LOW BATTERY") : !battery.plugged ? Ui.Lang.t("ОТ БАТАРЕИ", "ON BATTERY")
+                                  : f.kind === "short" ? Ui.Lang.t("ДОК НЕ УСПЕВАЕТ", "DOCK FALLS SHORT")
+                                  : battery.percent >= 100 ? Ui.Lang.t("НА ЗАРЯДКЕ", "PLUGGED IN") : Ui.Lang.t("ЗАРЯЖАЕТСЯ", "CHARGING")
 
     component Foot: Text {
         anchors.verticalCenter: parent.verticalCenter
@@ -71,16 +73,18 @@ Item {
     }
     // показания: подпись и значение (единица — тускло); модель — номера, значения — привязки: раз в секунду меняется
     // текст, строки не пересоздаются
-    readonly property var labels: ["Ток", "Мощность", "Напряжение", "Тепло", "Запас", "Энергия", "Циклы", "Здоровье"]
+    readonly property var labels: [Ui.Lang.t("Ток", "Current"), Ui.Lang.t("Мощность", "Power"), Ui.Lang.t("Напряжение", "Voltage"),
+                                   Ui.Lang.t("Тепло", "Heat"), Ui.Lang.t("Запас", "Charge"), Ui.Lang.t("Энергия", "Energy"),
+                                   Ui.Lang.t("Циклы", "Cycles"), Ui.Lang.t("Здоровье", "Health")]
     function value(i) {
         const v = s.voltageMv || 0, q = s.chargeMah || 0, I = battery.currentMa
         switch (i) {
-        case 0: return sgn(I) + grp(I) + u("мА")
-        case 1: return sgn(watts) + fx(Math.abs(watts), 2) + u("Вт")
-        case 2: return fx(v / 1000, 3) + u("В")
+        case 0: return sgn(I) + grp(I) + u(Ui.Lang.t("мА", "mA"))
+        case 1: return sgn(watts) + fx(Math.abs(watts), 2) + u(Ui.Lang.t("Вт", "W"))
+        case 2: return fx(v / 1000, 3) + u(Ui.Lang.t("В", "V"))
         case 3: return fx(s.batteryC || 0, 1) + u("°C")
-        case 4: return grp(q) + u("мА·ч")
-        case 5: return grp(q * v / 1000) + u("мВт·ч")
+        case 4: return grp(q) + u(Ui.Lang.t("мА·ч", "mAh"))
+        case 5: return grp(q * v / 1000) + u(Ui.Lang.t("мВт·ч", "mWh"))
         case 6: return String(s.cycles || 0)
         default: return (s.designMah ? Math.round(s.fullMah / s.designMah * 100) : 0) + u("%")
         }
@@ -94,7 +98,7 @@ Item {
         Plate {
             width: 316
             num: "05"
-            title: "БАТАРЕЯ"
+            title: Ui.Lang.t("БАТАРЕЯ", "BATTERY")
             value: pop.battery.percent + "%"
             valueColor: pop.battery.low ? DeskStyle.bad : pop.battery.plugged ? DeskStyle.teal : DeskStyle.text
             note: pop.stateText
@@ -108,7 +112,7 @@ Item {
             anchors.right: parent.right
             spacing: 2
             Repeater {
-                model: [["day", "24 Ч"], ["week", "7 ДН"]]
+                model: [["day", Ui.Lang.t("24 Ч", "24 H")], ["week", Ui.Lang.t("7 ДН", "7 D")]]
                 delegate: Item {
                     id: rangeItem
                     required property var modelData
@@ -151,8 +155,8 @@ Item {
                 font.pixelSize: 12
                 font.letterSpacing: 1.2
                 color: DeskStyle.dim
-                text: pop.f.kind === "full" ? "ДО ПОЛНОЙ" : pop.f.kind === "hold" || pop.f.kind === "" && pop.battery.plugged
-                      ? "НА ЗАРЯДКЕ" : "ОСТАЛОСЬ"
+                text: pop.f.kind === "full" ? Ui.Lang.t("ДО ПОЛНОЙ", "UNTIL FULL") : pop.f.kind === "hold" || pop.f.kind === "" && pop.battery.plugged
+                      ? Ui.Lang.t("НА ЗАРЯДКЕ", "PLUGGED IN") : Ui.Lang.t("ОСТАЛОСЬ", "TIME LEFT")
             }
             Text {
                 anchors.right: parent.right
@@ -162,7 +166,7 @@ Item {
                 font.weight: Font.Medium
                 color: pop.f.kind === "full" || pop.f.kind === "hold" ? DeskStyle.teal : pop.f.kind === "short" ? DeskStyle.amber
                      : pop.f.hours >= 0 && pop.f.hours < 1 ? DeskStyle.bad : DeskStyle.text
-                text: pop.f.kind === "" ? "…" : pop.f.kind === "hold" ? "держит " + pop.battery.percent + " %"
+                text: pop.f.kind === "" ? "…" : pop.f.kind === "hold" ? Ui.Lang.t("держит ", "holding ") + pop.battery.percent + Ui.Lang.t(" %", "%")
                     : pop.f.hours < 0 ? "–" : "≈ " + pop.battery.duration(pop.f.hours)
             }
         }
@@ -172,8 +176,9 @@ Item {
             font.pixelSize: 11
             font.letterSpacing: 0.2
             color: DeskStyle.dim
-            text: !pop.ready ? "" : "ток сейчас " + pop.sgn(pop.s.currentMa) + pop.grp(pop.s.currentMa) + " мА · за минуту "
-                                    + pop.sgn(pop.battery.currentMa) + pop.grp(pop.battery.currentMa) + " мА"
+            text: !pop.ready ? "" : Ui.Lang.t("ток сейчас ", "current now ") + pop.sgn(pop.s.currentMa) + pop.grp(pop.s.currentMa)
+                                    + Ui.Lang.t(" мА · за минуту ", " mA · minute avg ")
+                                    + pop.sgn(pop.battery.currentMa) + pop.grp(pop.battery.currentMa) + Ui.Lang.t(" мА", " mA")
         }
 
         // ---------- показания ----------
@@ -216,7 +221,8 @@ Item {
             font.pixelSize: 11
             font.letterSpacing: 0.2
             color: DeskStyle.dim
-            text: pop.ready ? "ёмкость " + pop.grp(pop.s.fullMah) + " из " + pop.grp(pop.s.designMah) + " мА·ч по паспорту" : ""
+            text: pop.ready ? Ui.Lang.t("ёмкость ", "capacity ") + pop.grp(pop.s.fullMah) + Ui.Lang.t(" из ", " of ") + pop.grp(pop.s.designMah)
+                              + Ui.Lang.t(" мА·ч по паспорту", " mAh design") : ""
         }
 
         // ---------- подвал: последняя полная зарядка и вход ----------
@@ -226,13 +232,14 @@ Item {
             width: 316
             height: 28
             Foot {
-                text: pop.battery.history && pop.battery.history.lastFull ? "ДО 100 % · " + pop.clock(pop.battery.history.lastFull) : ""
+                text: pop.battery.history && pop.battery.history.lastFull ? Ui.Lang.t("ДО 100 % · ", "TO 100% · ") + pop.clock(pop.battery.history.lastFull) : ""
             }
             Foot {
                 anchors.right: parent.right
                 text: pop.battery.plugged
-                      ? (pop.ready && pop.s.inputMa > 0 ? "USB · " + pop.fx(pop.s.inputMv / 1000, 1) + " В · " + pop.fx(pop.s.inputMa / 1000, 2) + " А" : "")
-                      : pop.battery.history && pop.battery.history.since ? "ОТ БАТАРЕИ С " + pop.clock(pop.battery.history.since) : ""
+                      ? (pop.ready && pop.s.inputMa > 0 ? "USB · " + pop.fx(pop.s.inputMv / 1000, 1) + Ui.Lang.t(" В · ", " V · ")
+                                                      + pop.fx(pop.s.inputMa / 1000, 2) + Ui.Lang.t(" А", " A") : "")
+                      : pop.battery.history && pop.battery.history.since ? Ui.Lang.t("ОТ БАТАРЕИ С ", "ON BATTERY SINCE ") + pop.clock(pop.battery.history.since) : ""
             }
         }
     }

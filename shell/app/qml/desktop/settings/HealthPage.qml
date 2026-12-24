@@ -6,6 +6,7 @@
 import QtQuick
 import QtQuick.Shapes
 import ".."
+import Naomi.Ui as Ui
 
 Item {
     id: page
@@ -30,18 +31,17 @@ Item {
         onTriggered: page.load()
     }
 
-    readonly property var months: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
-                                   "сентября", "октября", "ноября", "декабря"]
-    function day(t) { const d = new Date(t * 1000); return d.getDate() + " " + months[d.getMonth()] }
-    function grp(v) { return String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, " ") }
+    function day(t) { return Ui.Lang.day(t) }
+    // тысячи: по-русски через пробел, по-английски через запятую
+    function grp(v) { return String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, Ui.Lang.en ? "," : " ") }
     // секунды → «93 сут», «6 ч», «40 мин»
     function span(s) {
-        return s >= 2 * 86400 ? Math.round(s / 86400) + " сут" : s >= 3600 ? Math.round(s / 3600) + " ч"
-             : s > 0 ? Math.round(s / 60) + " мин" : "0"
+        return s >= 2 * 86400 ? Math.round(s / 86400) + Ui.Lang.t(" сут", " d") : s >= 3600 ? Math.round(s / 3600) + Ui.Lang.t(" ч", " h")
+             : s > 0 ? Math.round(s / 60) + Ui.Lang.t(" мин", " min") : "0"
     }
     function swell(t) {
         const r = (health.swelling || []).find(x => x.tempC === t)
-        return r ? span(r.chargeS + r.dischargeS) : "нет данных"
+        return r ? span(r.chargeS + r.dischargeS) : Ui.Lang.t("нет данных", "no data")
     }
 
     component Label: Text {
@@ -67,12 +67,13 @@ Item {
         Item {
             width: col.width
             height: 30
-            BackButton { id: back; text: "Батарея"; onClicked: page.sw.page = "battery" }
+            BackButton { id: back; text: Ui.Lang.t("Батарея", "Battery"); onClicked: page.sw.page = "battery" }
             Head {
                 x: back.width + 14; y: (30 - height) / 2
                 width: col.width - x
-                title: "ЗДОРОВЬЕ"
-                info: page.ready ? page.capPct + " % ёмкости · " + page.health.cycles + " циклов" : ""
+                title: Ui.Lang.t("ЗДОРОВЬЕ", "HEALTH")
+                info: page.ready ? page.capPct + Ui.Lang.t(" % ёмкости · ", "% capacity · ") + page.health.cycles + " "
+                                 + Ui.Lang.n(page.health.cycles, "цикл", "цикла", "циклов", "cycle", "cycles") : ""
             }
         }
         Row {
@@ -110,13 +111,13 @@ Item {
                             font.weight: Font.ExtraLight
                             color: DeskStyle.text
                         }
-                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: "ЁМКОСТИ"; font.pixelSize: 11 }
+                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: Ui.Lang.t("ЁМКОСТИ", "CAPACITY"); font.pixelSize: 11 }
                     }
                 }
                 Meta {
                     width: 180
                     horizontalAlignment: Text.AlignHCenter
-                    text: page.ready ? page.grp(page.health.fullMah) + " из " + page.grp(page.health.designMah) + " мА·ч по паспорту" : ""
+                    text: page.ready ? page.grp(page.health.fullMah) + Ui.Lang.t(" из ", " of ") + page.grp(page.health.designMah) + Ui.Lang.t(" мА·ч по паспорту", " mAh by design") : ""
                 }
             }
             Column {
@@ -124,15 +125,15 @@ Item {
                 width: col.width - 206
                 Repeater {
                     model: page.ready ? [
-                        ["Ёмкость", page.grp(page.health.fullMah) + " мА·ч"],
-                        ["Циклы", String(page.health.cycles)],
-                        ["Сопротивление", page.health.resistanceMohm + " мОм"],
-                        ["Напряжение покоя", (page.health.ocvMv / 1000).toFixed(2).replace(".", ",") + " В"],
-                        ["Теплее 30 °C, 90 %+", page.swell(30)],
-                        ["Теплее 35 °C, 90 %+", page.swell(35)],
-                        ["Теплее 40 °C, 95 %+", page.swell(40)],
-                        ["Последний 100 %", page.lastFull > 0 ? page.day(page.lastFull) : "не видела"],
-                        ["Калибровка", page.health.nextCalibration > 0 ? page.day(page.health.nextCalibration) : "не нужна"]] : []
+                        [Ui.Lang.t("Ёмкость", "Capacity"), page.grp(page.health.fullMah) + Ui.Lang.t(" мА·ч", " mAh")],
+                        [Ui.Lang.t("Циклы", "Cycles"), String(page.health.cycles)],
+                        [Ui.Lang.t("Сопротивление", "Resistance"), page.health.resistanceMohm + Ui.Lang.t(" мОм", " mΩ")],
+                        [Ui.Lang.t("Напряжение покоя", "Resting voltage"), Ui.Lang.num(page.health.ocvMv / 1000, 2) + Ui.Lang.t(" В", " V")],
+                        [Ui.Lang.t("Теплее 30 °C, 90 %+", "Above 30 °C, 90%+"), page.swell(30)],
+                        [Ui.Lang.t("Теплее 35 °C, 90 %+", "Above 35 °C, 90%+"), page.swell(35)],
+                        [Ui.Lang.t("Теплее 40 °C, 95 %+", "Above 40 °C, 95%+"), page.swell(40)],
+                        [Ui.Lang.t("Последний 100 %", "Last at 100%"), page.lastFull > 0 ? page.day(page.lastFull) : Ui.Lang.t("не видела", "not seen")],
+                        [Ui.Lang.t("Калибровка", "Calibration"), page.health.nextCalibration > 0 ? page.day(page.health.nextCalibration) : Ui.Lang.t("не нужна", "not needed")]] : []
                     delegate: Item {
                         required property var modelData
                         required property int index
@@ -156,15 +157,17 @@ Item {
         Column {
             width: col.width
             spacing: 12
-            SubPlate { width: col.width; text: "Неделя" }
+            SubPlate { width: col.width; text: Ui.Lang.t("Неделя", "Week") }
             Row {
                 spacing: 26
                 BatteryChart { history: page.history }
                 Meta {
                     width: col.width - 316 - 26
-                    text: "заряд и мощность за неделю — как в окне батареи на панели. «Теплее 35 °C, 90 %+» — счётчик самой батареи "
-                          + "в её памяти: сколько она провела тёплой и почти полной, на зарядке и без; это и есть путь к вздутию. Только растёт"
-                          + (page.health.since > 0 ? ". Эту батарею служба видит с " + page.day(page.health.since) : "")
+                    text: Ui.Lang.t("заряд и мощность за неделю — как в окне батареи на панели. «Теплее 35 °C, 90 %+» — счётчик самой батареи "
+                                    + "в её памяти: сколько она провела тёплой и почти полной, на зарядке и без; это и есть путь к вздутию. Только растёт",
+                                    "charge and power over the week — as in the battery window on the panel. “Above 35 °C, 90%+” is the battery's "
+                                    + "own counter in its memory: how long it has been warm and nearly full, charging or not; that is the road to swelling. It only grows")
+                          + (page.health.since > 0 ? Ui.Lang.t(". Эту батарею служба видит с ", ". The service has seen this battery since ") + page.day(page.health.since) : "")
                 }
             }
         }

@@ -1,0 +1,111 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] media: iris: gen1 encoder: a control for low latency (one stage per frame)
+
+The driver always puts an encoder session into work mode 2 (two stages):
+the firmware pipelines a frame through its two halves, which gives more
+throughput and costs about a frame period of delay. The desktop stream of
+the Nothing Phone (1) (HEVC 2048x1152 at 75 fps, clock already at
+460 MHz) took 11.4 ms per frame of a 13.3 ms period; the monitor showed
+it three to four refreshes after the tick (14 December 2026,
+docs/DESKTOP.md).
+
+The Android driver for the same block (msm_vidc_decide_work_mode_iris2,
+techpack/video in the vendor kernel) chooses work mode 1 for an encoder
+when the client asked for low latency, and sends
+HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE before the work mode. Do the
+same behind a local control (V4L2_CID_USER_BASE + 0x10f2, boolean, off by
+default, gen1 encoder only), next to the bitrate savings control from
+0030. Without the control set nothing changes.
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -304,6 +304,8 @@
+ 
+ /* Local tri-state control. Leave firmware defaults alone unless requested. */
+ #define IRIS_CID_BITRATE_SAVINGS (V4L2_CID_USER_BASE + 0x10f1)
++/* Local control: encode each frame in one stage, as Android does for low latency. */
++#define IRIS_CID_LOW_LATENCY (V4L2_CID_USER_BASE + 0x10f2)
+ 
+ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+@@ -319,7 +321,7 @@
+ 			HFI_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,
+ 			HFI_HOST_FLAGS_NONE, HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
+ 	}
+-	if (ctrl->id == IRIS_CID_BITRATE_SAVINGS)
++	if (ctrl->id == IRIS_CID_BITRATE_SAVINGS || ctrl->id == IRIS_CID_LOW_LATENCY)
+ 		return vb2_is_streaming(v4l2_m2m_get_src_vq(inst->m2m_ctx)) ? -EBUSY : 0;
+ 
+ 	cap = &inst->fw_caps[0];
+@@ -424,7 +426,16 @@
+ 
+ 		v4l2_ctrl_new_std(&inst->ctrl_handler, &iris_ctrl_ops,
+ 				  V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
++		static const struct v4l2_ctrl_config low_latency = {
++			.ops = &iris_ctrl_ops,
++			.id = IRIS_CID_LOW_LATENCY,
++			.name = "Iris Low Latency",
++			.type = V4L2_CTRL_TYPE_BOOLEAN,
++			.min = 0, .max = 1, .step = 1, .def = 0,
++		};
++
+ 		inst->bitrate_savings = v4l2_ctrl_new_custom(&inst->ctrl_handler, &savings, NULL);
++		inst->low_latency = v4l2_ctrl_new_custom(&inst->ctrl_handler, &low_latency, NULL);
+ 	}
+ 
+ 	ret = inst->ctrl_handler.error;
+@@ -546,6 +557,23 @@
+ 	if (inst->domain == DECODER) {
+ 		if (iris_res_is_less_than(width, height, 1280, 720))
+ 			work_mode = STAGE_1;
++	} else if (inst->low_latency && inst->low_latency->val) {
++		/*
++		 * Two stages pipeline the frame through the firmware and cost
++		 * about one frame period of delay. The Android driver
++		 * (msm_vidc_decide_work_mode_iris2) switches a low latency
++		 * encoder to one stage and tells the firmware so first.
++		 */
++		u32 enable = 1;
++		int ret;
++
++		ret = hfi_ops->session_set_property(inst,
++			HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE,
++			HFI_HOST_FLAGS_NONE, HFI_PORT_NONE, HFI_PAYLOAD_U32_ENUM,
++			&enable, sizeof(enable));
++		if (ret)
++			return ret;
++		work_mode = STAGE_1;
+ 	}
+ 
+ 	return hfi_ops->session_set_property(inst, hfi_id,
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -630,6 +630,7 @@
+ 		/* Command only, no payload. */
+ 		break;
+ 	case HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS:
++	case HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE:
+ 	case HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER: {
+ 		struct hfi_enable *en = prop_data;
+ 		u32 *in = pdata;
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h
+@@ -138,6 +138,7 @@
+ #define HFI_PROPERTY_PARAM_VENC_H264_ENTROPY_CONTROL		0x2005002
+ #define HFI_PROPERTY_PARAM_VENC_H264_DEBLOCK_CONTROL		0x2005003
+ #define HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS		0x2005038
++#define HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE		0x2005022
+ #define HFI_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME	0x2006004
+ #define HFI_PROPERTY_PARAM_VENC_RATE_CONTROL			0x2005004
+ #define HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2		0x2005009
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -92,6 +92,7 @@
+ 	struct v4l2_format		*fmt_dst;
+ 	struct v4l2_ctrl_handler	ctrl_handler;
+ 	struct v4l2_ctrl		*bitrate_savings;
++	struct v4l2_ctrl		*low_latency;
+ 	enum domain_type		domain;
+ 	struct iris_hfi_rect_desc	crop;
+ 	struct iris_hfi_rect_desc	compose;

@@ -4,12 +4,14 @@
 // курсора от скорости руки (ускорение — та же кривая, что у приставки, pi/dock/input.cpp; пунктир — 1:1), скорость
 // и ускорение. «‹ Мышь» — назад.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
     id: page
     property var sw
     readonly property var cfg: sw.cfg
+    readonly property string ms: Ui.Lang.t(" мс", " ms")
     implicitHeight: col.height
 
     component Seg: NButton { height: 30 }
@@ -58,12 +60,12 @@ Item {
         Item {
             width: col.width
             height: 30
-            BackButton { id: back; text: "Мышь"; onClicked: page.sw.page = "mouse" }
+            BackButton { id: back; text: Ui.Lang.t("Мышь", "Mouse"); onClicked: page.sw.page = "mouse" }
             Plate {
                 x: back.width + 14
                 y: (30 - height) / 2
                 width: col.width - x
-                title: "ПОДРОБНО"
+                title: Ui.Lang.t("ПОДРОБНО", "DETAILS")
             }
         }
 
@@ -71,13 +73,13 @@ Item {
         Column {
             width: col.width
             spacing: 14
-            Head { width: col.width; num: "01"; title: "НАБОРЫ" }
+            Head { width: col.width; num: "01"; title: Ui.Lang.t("НАБОРЫ", "PRESETS") }
             Row {
                 id: presets
                 spacing: 7
                 readonly property real tileW: (col.width - 3 * spacing) / 4
                 Repeater {
-                    model: page.sw.presets.concat([{ id: "svoe", name: "Своё", lines3: ["как настроите", "ползунками", "ниже"] }])
+                    model: page.sw.presets.concat([{ id: "svoe", name: Ui.Lang.t("Своё", "Custom"), lines3: [Ui.Lang.t("как настроите", "as you set it"), Ui.Lang.t("ползунками", "with the sliders"), Ui.Lang.t("ниже", "below")] }])
                     delegate: Item {
                         id: tile
                         required property var modelData
@@ -136,9 +138,9 @@ Item {
             spacing: 14
             Head {
                 width: col.width
-                num: "02"; title: "ПРОКРУТКА"
-                info: "щелчок → " + page.cfg.lines + " " + page.sw.linesWord(page.cfg.lines)
-                       + (page.cfg.smooth ? ", " + page.sw.softWord(page.cfg.soft) + " " + page.cfg.soft + " мс" : ", сразу")
+                num: "02"; title: Ui.Lang.t("ПРОКРУТКА", "SCROLLING")
+                info: Ui.Lang.t("щелчок → ", "click → ") + page.cfg.lines + " " + page.sw.linesWord(page.cfg.lines)
+                       + (page.cfg.smooth ? ", " + page.sw.softWord(page.cfg.soft) + " " + page.cfg.soft + page.ms : Ui.Lang.t(", сразу", ", instant"))
             }
             Row {
                 spacing: 22
@@ -157,16 +159,17 @@ Item {
                                 out.push([t / 400, 1 - Math.exp(-3 * t / soft)])
                             return out
                         }
-                        mark: page.cfg.smooth ? { u: Math.min(soft, 400) / 400, v: 1 - Math.exp(-3), text: soft + " мс" } : null
-                        corner: page.cfg.smooth ? "" : "сразу"
+                        mark: page.cfg.smooth ? { u: Math.min(soft, 400) / 400, v: 1 - Math.exp(-3), text: soft + page.ms } : null
+                        corner: page.cfg.smooth ? "" : Ui.Lang.t("сразу", "instant")
                         labels: [{ u: 0, text: "0" }, { u: 0.25, text: "100" }, { u: 0.5, text: "200" }, { u: 0.75, text: "300" },
-                                 { u: 1, text: "400 мс" }]
+                                 { u: 1, text: "400" + page.ms }]
                     }
                     Meta {
                         width: parent.width
                         text: "<font color=\"" + DeskStyle.text + "\">" + (page.cfg.smooth
-                              ? page.sw.softWord(page.cfg.soft) + ": доезжает за " + page.cfg.soft + " мс"
-                              : "выкл: страница прыгает сразу") + "</font><br>по высоте — путь страницы, по ширине — время"
+                              ? page.sw.softWord(page.cfg.soft) + Ui.Lang.t(": доезжает за ", ": settles in ") + page.cfg.soft + page.ms
+                              : Ui.Lang.t("выкл: страница прыгает сразу", "off: the page jumps at once")) + "</font><br>"
+                  + Ui.Lang.t("по высоте — путь страницы, по ширине — время", "height — page travel, width — time")
                     }
                 }
                 Column {
@@ -175,7 +178,7 @@ Item {
                     WheelTest { width: parent.width; height: 150 }
                     Meta {
                         width: parent.width
-                        text: "<font color=\"" + DeskStyle.text + "\">проверка</font><br>крутите колесо над списком"
+                        text: "<font color=\"" + DeskStyle.text + "\">" + Ui.Lang.t("проверка", "test") + "</font><br>" + Ui.Lang.t("крутите колесо над списком", "spin the wheel over the list")
                     }
                 }
             }
@@ -185,17 +188,17 @@ Item {
                 readonly property real cellW: (col.width - columnSpacing) / 2
                 CRow {
                     width: parent.cellW
-                    label: "Плавно"
+                    label: Ui.Lang.t("Плавно", "Smooth")
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
-                        Seg { width: (parent.parent.width - 6) / 2; text: "Выкл"; tone: page.cfg.smooth ? "off" : "on"; onClicked: page.cfg.smooth = false }
-                        Seg { width: (parent.parent.width - 6) / 2; text: "Вкл"; tone: page.cfg.smooth ? "on" : "off"; onClicked: page.cfg.smooth = true }
+                        Seg { width: (parent.parent.width - 6) / 2; text: Ui.Lang.t("Выкл", "Off"); tone: page.cfg.smooth ? "off" : "on"; onClicked: page.cfg.smooth = false }
+                        Seg { width: (parent.parent.width - 6) / 2; text: Ui.Lang.t("Вкл", "On"); tone: page.cfg.smooth ? "on" : "off"; onClicked: page.cfg.smooth = true }
                     }
                 }
                 CRow {
                     width: parent.cellW
-                    label: "Мягкость"
+                    label: Ui.Lang.t("Мягкость", "Softness")
                     opacity: page.cfg.smooth ? 1 : 0.45
                     enabled: page.cfg.smooth
                     Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
@@ -206,11 +209,11 @@ Item {
                         value: page.cfg.soft
                         onMoved: (v) => page.cfg.soft = v
                     }
-                    Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.soft + " мс" }
+                    Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.soft + page.ms }
                 }
                 CRow {
                     width: parent.cellW
-                    label: "За щелчок"
+                    label: Ui.Lang.t("За щелчок", "Per click")
                     DeskSlider {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 74
@@ -218,16 +221,16 @@ Item {
                         value: page.cfg.lines
                         onMoved: (v) => page.cfg.lines = v
                     }
-                    Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.lines + " стр" }
+                    Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.lines + " " + Ui.Lang.n(page.cfg.lines, "стр", "стр", "стр", "line", "lines") }
                 }
                 CRow {
                     width: parent.cellW
-                    label: "Разгон колеса"
+                    label: Ui.Lang.t("Разгон колеса", "Wheel boost")
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
-                        Seg { width: (parent.parent.width - 6) / 2; text: "Выкл"; tone: page.cfg.wheelAccel ? "off" : "on"; onClicked: page.cfg.wheelAccel = false }
-                        Seg { width: (parent.parent.width - 6) / 2; text: "Вкл"; tone: page.cfg.wheelAccel ? "on" : "off"; onClicked: page.cfg.wheelAccel = true }
+                        Seg { width: (parent.parent.width - 6) / 2; text: Ui.Lang.t("Выкл", "Off"); tone: page.cfg.wheelAccel ? "off" : "on"; onClicked: page.cfg.wheelAccel = false }
+                        Seg { width: (parent.parent.width - 6) / 2; text: Ui.Lang.t("Вкл", "On"); tone: page.cfg.wheelAccel ? "on" : "off"; onClicked: page.cfg.wheelAccel = true }
                     }
                 }
             }
@@ -239,8 +242,8 @@ Item {
             spacing: 14
             Head {
                 width: col.width
-                num: "03"; title: "УКАЗАТЕЛЬ"
-                info: page.cfg.speed + " %, " + page.sw.accelName(page.cfg.accel)
+                num: "03"; title: Ui.Lang.t("УКАЗАТЕЛЬ", "POINTER")
+                info: page.cfg.speed + Ui.Lang.t(" %, ", "%, ") + page.sw.accelName(page.cfg.accel)
             }
             Row {
                 spacing: 22
@@ -263,13 +266,13 @@ Item {
                         ref: [[0, 0], [1, 4 / 16]]
                         readonly property real end: page.sw.gain(4, page.cfg.accel)
                         mark: ({ u: 1, v: end * 4 / 16,
-                                 text: "×" + (end * page.sw.speedFactor(page.cfg.speed)).toFixed(1).replace(".", ",") })
-                        labels: [{ u: 0, text: "медленно" }, { u: 0.5, text: "рука" }, { u: 1, text: "быстро" }]
+                                 text: "×" + Ui.Lang.num(end * page.sw.speedFactor(page.cfg.speed), 1) })
+                        labels: [{ u: 0, text: Ui.Lang.t("медленно", "slow") }, { u: 0.5, text: Ui.Lang.t("рука", "hand") }, { u: 1, text: Ui.Lang.t("быстро", "fast") }]
                     }
                     Meta {
                         width: parent.width
                         text: "<font color=\"" + DeskStyle.text + "\">" + page.sw.accelWord(page.cfg.accel)
-                              + "</font><br>по ширине — рука, по высоте — курсор; пунктир — ровно за рукой"
+                              + "</font><br>" + Ui.Lang.t("по ширине — рука, по высоте — курсор; пунктир — ровно за рукой", "width — hand, height — cursor; dashes — exactly with the hand")
                     }
                 }
                 Column {
@@ -278,7 +281,7 @@ Item {
                     CRow {
                         first: true
                         width: parent.width
-                        label: "Скорость"
+                        label: Ui.Lang.t("Скорость", "Speed")
                         DeskSlider {
                             x: -26
                             anchors.verticalCenter: parent.verticalCenter
@@ -287,14 +290,14 @@ Item {
                             value: page.cfg.speed
                             onMoved: (v) => page.cfg.speed = v
                         }
-                        Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.speed + " %" }
+                        Value { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: page.cfg.speed + Ui.Lang.t(" %", "%") }
                     }
-                    SubPlate { width: parent.width; text: "Ускорение" }
+                    SubPlate { width: parent.width; text: Ui.Lang.t("Ускорение", "Acceleration") }
                     Row {
                         spacing: 6
-                        Seg { width: (290 - 12) / 3; text: "Выкл"; tone: page.cfg.accel === 0 ? "on" : "off"; onClicked: page.cfg.accel = 0 }
-                        Seg { width: (290 - 12) / 3; text: "Мягкое"; tone: page.cfg.accel === 1 ? "on" : "off"; onClicked: page.cfg.accel = 1 }
-                        Seg { width: (290 - 12) / 3; text: "Сильное"; tone: page.cfg.accel === 2 ? "on" : "off"; onClicked: page.cfg.accel = 2 }
+                        Seg { width: (290 - 12) / 3; text: Ui.Lang.t("Выкл", "Off"); tone: page.cfg.accel === 0 ? "on" : "off"; onClicked: page.cfg.accel = 0 }
+                        Seg { width: (290 - 12) / 3; text: Ui.Lang.t("Мягкое", "Soft"); tone: page.cfg.accel === 1 ? "on" : "off"; onClicked: page.cfg.accel = 1 }
+                        Seg { width: (290 - 12) / 3; text: Ui.Lang.t("Сильное", "Strong"); tone: page.cfg.accel === 2 ? "on" : "off"; onClicked: page.cfg.accel = 2 }
                     }
                 }
             }

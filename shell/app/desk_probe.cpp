@@ -6,6 +6,8 @@
 #include "web_link.h"
 
 #include <QDBusConnection>
+#include <QDir>
+#include <QImage>
 #include <QEvent>
 #include <QFile>
 #include <QJsonArray>
@@ -31,7 +33,29 @@
 #include <ctime>
 #include <cxxabi.h>
 #include <dlfcn.h>
+#if __has_include(<execinfo.h>)
 #include <execinfo.h>
+#else
+// musl (Nothing, postmarketOS): backtrace в libc нет — тот же разбор стека берём у libgcc напрямую
+#include <unwind.h>
+namespace {
+struct BtState { void **pc; int n, max; };
+_Unwind_Reason_Code btStep(_Unwind_Context *c, void *arg)
+{
+    auto *s = static_cast<BtState *>(arg);
+    if (s->n >= s->max)
+        return _URC_END_OF_STACK;
+    s->pc[s->n++] = reinterpret_cast<void *>(_Unwind_GetIP(c));
+    return _URC_NO_REASON;
+}
+int backtrace(void **pc, int max)
+{
+    BtState s{pc, 0, max};
+    _Unwind_Backtrace(btStep, &s);
+    return s.n;
+}
+}
+#endif
 #include <fcntl.h>
 #include <malloc.h>
 #include <map>
@@ -377,11 +401,28 @@ QString DeskProbe::Gc()
         engine->collectGarbage();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     const long afterGc = rssKb();
+#ifdef __GLIBC__
     malloc_trim(0);
+#endif   // в musl malloc_trim нет: «после trim» там равно «после сборки»
     const long afterTrim = rssKb();
     const int objects = m_desk->window() ? countObjects(m_desk->window()->contentItem()) : 0;
     return QStringLiteral("{\"rss\":%1,\"rssAfterGc\":%2,\"rssAfterTrim\":%3,\"objects\":%4}")
         .arg(before).arg(afterGc).arg(afterTrim).arg(objects);
+}
+
+int DeskProbe::Film(const QString &dir, int frames, int divisor)
+{
+    if (!dir.isEmpty()) {
+        m_filmDir = dir;
+        m_desk->film(qBound(1, frames, 600), divisor);
+        return 0;
+    }
+    const auto film = m_desk->takeFilm();
+    QDir().mkpath(m_filmDir);
+    for (const auto &[us, image] : film)
+        image.flipped(Qt::Vertical).convertToFormat(QImage::Format_RGB888)
+            .save(QStringLiteral("%1/%2.jpg").arg(m_filmDir).arg(us), "JPG", 85);
+    return int(film.size());
 }
 
 bool DeskProbe::Trace(const QString &path, bool scene)
@@ -404,14 +445,18 @@ bool ProbedApp::notify(QObject *receiver, QEvent *event)
     const bool r = QGuiApplication::notify(receiver, event);
     --m_depth;
     const qint64 dt = nowUs() - t0;
-    if (dt >= 4000 && DesktopScreen::trace() == f) {
+    // порог записи: 4 мс; NAOMI_PROBE_US=300 — и короткие события (кто занял поток, когда такт ждал очереди)
+    static const qint64 kMin = qEnvironmentVariableIsSet("NAOMI_PROBE_US") ? qEnvironmentVariableIntValue("NAOMI_PROBE_US")
+                                                                           : 4000;
+    if (dt >= kMin && DesktopScreen::trace() == f) {
         // время: на ядре (cpu), в очереди за ядром (wait — только у внешних), остальное — спал (диск, блокировки,
         // видеочип); ядро, на котором кончилось (0–5 — малые, 6–7 — большие)
         const char *key = QMetaEnum::fromType<QEvent::Type>().valueToKey(type);
-        fprintf(f, "s,%lld,%lld,%lld,%d,%lld,%d,%s,%s\n", (long long)t0, (long long)dt, (long long)(cpuUs() - c0),
+        fprintf(f, "s,%lld,%lld,%lld,%d,%lld,%d,%s,%s,Q%lld\n", (long long)t0, (long long)dt, (long long)(cpuUs() - c0),
                 m_depth + 1, (long long)(m_depth ? -1 : runqueueUs() - q0), sched_getcpu(),
                 key ? key : QByteArray::number(type).constData(),
-                alive && type != QEvent::DeferredDelete ? describe(alive.data()).constData() : "(удалён)");
+                alive && type != QEvent::DeferredDelete ? describe(alive.data()).constData() : "(удалён)",
+                (long long)q0);   // Q — очередь за ядром с начала потока, на входе в событие: разность соседних — ожидание между ними
         fflush(f);
     }
     return r;

@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <utility>
@@ -220,6 +221,20 @@ void Power::attach(QWindow *window)
 {
     window->installEventFilter(this);
     m_window = qobject_cast<QQuickWindow *>(window);
+    // Панель включается в своём потоке (прослойка kmsflip, пункт 5), кадры за это время экрану не отдаются.
+    // Включилась — перерисовать: иначе на экране остался бы кадр, с которым он гас
+    using PowerFd = int (*)();
+    if (const auto powerFd = reinterpret_cast<PowerFd>(dlsym(RTLD_DEFAULT, "naomi_kms_power_fd")); powerFd && m_window) {
+        if (const int fd = powerFd(); fd >= 0) {
+            auto *n = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+            connect(n, &QSocketNotifier::activated, this, [this, fd] {
+                quint64 count = 0;
+                if (::read(fd, &count, sizeof count) < 0) {}
+                if (m_window)
+                    m_window->update();
+            });
+        }
+    }
     if (m_window) {
         connect(m_window, &QQuickWindow::afterAnimating, this, &Power::aodFrame);
         connect(m_window, &QQuickWindow::afterAnimating, this, &Power::fadeFrame);

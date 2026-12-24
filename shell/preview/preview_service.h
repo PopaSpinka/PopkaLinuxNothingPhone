@@ -19,13 +19,14 @@ public:
     explicit PreviewService(QObject *parent = nullptr);
     PreviewVideo *video() const { return m_video; }
 
-    // kind: image (Qt его читает), video, card (папка, документ, фото незнакомого формата), missing (файла нет);
+    // kind: image (Qt его читает), video, pdf, text, card (папка, фото незнакомого формата), missing (файла нет);
     // name, size (байты), sizeText («3,9 МБ»), format («JPEG»), width/height (пиксели — уже повёрнутые по EXIF),
     // animated (GIF из нескольких кадров), type и hint — для карточки («ПАПКА», «просмотр показывает фото и видео»)
     Q_INVOKABLE QVariantMap info(const QString &path) const;
-    // фото и видео папки этого файла по имени (цифры — по величине), без скрытых
+    Q_INVOKABLE QString readText(const QString &path) const;
+    // Поддерживаемые файлы папки этого файла по имени (цифры — по величине), без скрытых
     Q_INVOKABLE QStringList folder(const QString &path) const;
-    // фото или видео (по имени файла — быстро; листание «Файлов» пропускает остальное)
+    // Фото, видео или документ (по имени файла — быстро; листание «Файлов» пропускает остальное)
     Q_INVOKABLE bool previewable(const QString &path) const;
     Q_INVOKABLE QString sizeText(qint64 bytes) const;
 

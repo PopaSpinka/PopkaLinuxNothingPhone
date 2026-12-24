@@ -1,5 +1,69 @@
 # Changelog
 
+## v0.8.0 — December 24, 2026
+
+**The desktop.** The phone now shows a separate desktop on a monitor: a menu bar, windows, a mouse and a keyboard,
+while the phone's own screen keeps working. This phone has no video output over the cable in hardware, so the
+desktop is drawn off-screen, compressed by the phone's hardware encoder (HEVC) and sent over Wi-Fi or the USB cable
+to a Raspberry Pi 5 plugged into the monitor. It runs at 75 frames per second on a 2560 × 1440 monitor.
+How it works and every measurement: [docs/DESKTOP.md](docs/DESKTOP.md) (in Russian). Needs the `r117` kernel
+attached to this release.
+
+Only the phone side is in this repository. The receiver for the Raspberry Pi is a separate project,
+[PopkaDisplay](https://github.com/PopaSpinka/PopkaDisplay); its part for this phone is not published yet.
+
+- **Desktop**: ported from my previous phone — the desktop scene with a menu bar, the browser with tabs and
+  bookmarks, Files, Preview (pictures, text, PDF, video), Terminal, desktop Settings and a system monitor.
+  Games and Android apps are not ported.
+- **Desktop**: everything on it is in Russian and English, like the rest of the shell.
+- **Desktop**: video in the browser and in Preview is decoded by the phone's video hardware while the same
+  hardware encodes the desktop. Seeking in Preview stays on the hardware decoder.
+- **Desktop**: the browser window changes its look ("to panel" and back, full desktop) without garbage frames:
+  the previous page picture is held, stretched to the new place, until the page has really redrawn.
+- **Desktop**: over the cable the picture, the frame tick and the mouse position take a direct path; if the cable
+  goes away the receiver switches to Wi-Fi within about a third of a second.
+- **Kernel**: seeking no longer crashes the video decoder's firmware, and a video in the browser now reaches its
+  end instead of stopping a few frames short (patches `0031`–`0033`).
+- **Network**: internet over the USB cable. When the computer on the other end of the cable shares its connection
+  (a Raspberry Pi dock set up as a router), the phone checks that the internet really answers through the cable and
+  then uses it instead of Wi-Fi; if it stops answering, the phone goes back to Wi-Fi within a minute. Wi-Fi stays on
+  as the fallback. The switch is in Settings → Network → "Internet over cable".
+- **Battery**: the phone no longer runs down while plugged into a computer's USB port. The charging firmware
+  only took 0.1 A from such a port; the charge service now raises the input limit to 0.5 A once the computer has
+  recognised the phone, and to 0.9 A if the battery is still draining.
+- **Opening an app**: an app now opens out of its icon on the home screen — it spreads from the icon in a growing
+  circle with a soft edge, while the home screen fades and blurs behind it. Before, it slid in from the side.
+- **Back gesture**: swiping in from the left edge to leave an app now has the same effect as the home gesture —
+  the app fades, shrinks slightly and blurs — but moves to the right, following your finger, instead of up.
+  This applies to every app.
+- **Home screen**: the dot clock no longer stalls the interface for about 50 ms once a minute. The clock and the
+  weather icons were one drawing that was redone in full every minute; now only the clock digits are redrawn.
+- **Desktop**: dragging a window on the external monitor is now steady at the monitor's 75 Hz: about one replaced
+  frame in four minutes instead of several per second. The video encoder no longer produces an oversized frame every
+  few frames (it now keeps a fixed quality level instead of chasing near-lossless on easy frames), JavaScript
+  memory cleanup waits until motion stops, the CPU frequency floor is held while the desktop is moving, a
+  dragged window snaps to whole pixels of the frame, handling a mouse step no longer gets slower the longer you
+  drag, and the threads a desktop frame passes through no longer wait in the common CPU queue. The default desktop sharpness is now three quarters of the
+  monitor width (2048 × 1152 on a 2560 × 1440 monitor); full width is still available in Settings → Display.
+- **Desktop**: the streaming thread no longer waits behind a busy browser page (it asks the scheduler for a short
+  time slice), and the battery icon stops polling while a window is being dragged.
+- **Shell**: the shell no longer gets killed and restarted while the phone screen is off and something still
+  draws (seen with the desktop on a monitor). After a refused frame Qt kept appending to the same display request;
+  it grew until one submission took 40–100 ms of uninterrupted work in the real-time render thread and the kernel
+  killed the process. The request is now trimmed after a refusal, and the "drop priority" safety net works.
+- **Desktop**: waking the phone screen no longer freezes the desktop on the monitor for a quarter of a second —
+  the panel is now switched on from its own thread.
+- **Desktop**: a window dragged with the viewer's mouse no longer moves in jerks. Mouse positions arriving over
+  SSH were held back for up to 40 ms and delivered three at a time; the stream service now acknowledges them at
+  once, and over a cable it also accepts the mouse position on the direct path, just ahead of the frame tick.
+- **Kernel**: the hardware video encoder has a low-latency setting (one stage per frame), off by default.
+  With it a 2048×1152 HEVC frame at 75 fps is encoded in about 9 ms instead of 12.
+- **Kernel**: networking over the USB cable no longer stalls after a large burst of data. Before, the last few
+  kilobytes of a burst could stay unsent for a second or more until other traffic pushed them out.
+- **Kernel**: the phone's video decoder no longer crashes when a video is closed. Before, switching between videos
+  in the browser crashed the decoder firmware; after a few crashes it stayed dead until a reboot, and
+  videos took about 2 seconds longer to start and were decoded by the CPU. Videos now start in about 1.5 seconds.
+
 ## v0.7.0 — December 8, 2026
 
 **Video decoded by the phone's video hardware.** The browser engine now decodes video with the phone's hardware

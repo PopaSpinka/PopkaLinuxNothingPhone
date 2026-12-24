@@ -1,7 +1,8 @@
 // НаомиФон — монитор системы на столе (docs/DESKTOP.md, «Монитор системы»): окно под индикатором подключения на панели
 // (MonitorPopover.qml) — кадры стола и пропуски, процессор, видеочип, память и диск, тепло, Android; график за минуту.
 // В QML — naomiMonitor и элемент MonitorGraph (Naomi.Desk).
-//   Считает раз в секунду и только пока окно открыто (active): десяток маленьких файлов /proc и /sys, прав не нужно.
+//   Считает раз в секунду и только пока окно открыто (active): десяток маленьких файлов /proc и /sys, прав не нужно;
+//   файлы читает свой поток, в потоке интерфейса — только счёт кадров стола и приём готового замера.
 //   Закрыто — ни таймера, ни чтений, ни счёта кадров в столе.
 //   - кадры: DesktopScreen::takePulse — кадров за секунду, кадр в потоке интерфейса (медиана и худший), пропуски
 //     (опоздавший такт зрителя при сцене, ждущей кадра). Худший кадр и пропуски копятся между замерами — всплеск
@@ -20,11 +21,13 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
-#include <QQuickPaintedItem>
+#include <QQuickItem>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariantMap>
 
 #include <array>
+#include <atomic>
 
 class DesktopScreen;
 
@@ -54,6 +57,7 @@ signals:
 
 private:
     void sample(bool first);
+    void read(bool first, double dt, QVariantMap now, std::array<float, LaneCount> lane);   // в потоке замера
     void push(const std::array<float, LaneCount> &v);
 
     DesktopScreen *m_desk = nullptr;
@@ -65,11 +69,21 @@ private:
     quint64 m_cpuBusy = 0, m_cpuAll = 0, m_primeBusy = 0, m_primeAll = 0;
     quint64 m_pages = 0, m_androidUs = 0;
     QString m_skinPath, m_chipPath;
+    // Файлы /proc и /sys читает свой поток (один, замеры по очереди): в потоке интерфейса чтение занимало 4–7 мс
+    // раз в секунду, такт зрителя ждал, кадр стола опаздывал (14 декабря 2026). Счётчики выше (m_cpuBusy … m_chipPath)
+    // после setActive трогает только он
+    QThreadPool m_pool;
+    std::atomic<bool> m_reading{false};
+    int m_epoch = 0;   // открыли заново — ответы прошлого открытия не нужны
 };
 
 // График одной величины за минуту: линия с заливкой, точка — сейчас; limit — черта порога (пунктир), marks — секунды
-// с пропусками кадров (1 — бледно, 2 — ярко). Рисуется заново раз в секунду, по замеру монитора
-class MonitorGraph : public QQuickPaintedItem
+// с пропусками кадров (1 — бледно, 2 — ярко). Обновляется раз в секунду, по замеру монитора.
+// Рисует видеочип: треугольники в сцене Qt Quick (updatePaintNode), сглаженный край линии — прозрачной каймой.
+// Было — QPainter в картинку (QQuickPaintedItem): шесть графиков разом закрашивал процессор в потоке интерфейса,
+// кадр стола раз в секунду выходил 20–23 мс вместо 4 — монитор сам давал пропуск, который показывал
+// (14 декабря 2026, docs/DESKTOP.md, «Монитор системы давал пропуск кадра»)
+class MonitorGraph : public QQuickItem
 {
     Q_OBJECT
     Q_PROPERTY(SystemMonitor *monitor READ monitor WRITE setMonitor NOTIFY changed)
@@ -83,10 +97,12 @@ public:
     explicit MonitorGraph(QQuickItem *parent = nullptr);
     SystemMonitor *monitor() const { return m_monitor; }
     void setMonitor(SystemMonitor *monitor);
-    void paint(QPainter *painter) override;
 
 signals:
     void changed();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
 
 private:
     QPointer<SystemMonitor> m_monitor;

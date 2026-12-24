@@ -16,12 +16,13 @@ PKG=qt6-qtwebengine
 PARTS="qt6-qtwebengine"
 PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+. tools/phone-root
 vm() { limactl shell nura -- bash -lc "$1"; }
 APORT='$HOME/.local/var/pmbootstrap/cache_git/pmaports/temp/'"$PKG"
 LOG='$HOME/webengine-build.log'
 
 ask_sudo() {
-    if [ -z "${NAOMI_SUDO:-}" ]; then
+    if [ -z "${NAOMI_SUDO:-}" ] && ! { [ -x "$KC" ] && keychain exists; }; then
         read -r -s -p "Пароль sudo на телефоне: " NAOMI_SUDO; echo
     fi
 }
@@ -85,7 +86,7 @@ install)
     for part in $PARTS; do files+=("images/webengine/$part-$ver.apk"); done
     scp -q -o BatchMode=yes -o ConnectTimeout=8 "${files[@]}" "$PHONE:/tmp/naomi-webengine/"
     # ставим файлами и закрепляем версию: «apk upgrade» дальше обновляет всё, кроме движка
-    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+    phone_root "sh -c '
         set -e
         apk add --allow-untrusted /tmp/naomi-webengine/*.apk 2>&1 | tail -8
         # apk после установки файлом сам пишет в world строки вида «пакет><Q1…» — убираем все строки движка
@@ -98,7 +99,7 @@ install)
     ;;
 restore)
     ask_sudo
-    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' sh -c '
+    phone_root "sh -c '
         set -e
         sed -i \"s/^\\(qt6-qtwebengine\\(-dev\\)\\{0,1\\}\\)=.*/\\1/\" /etc/apk/world
         apk upgrade --available qt6-qtwebengine 2>&1 | tail -5

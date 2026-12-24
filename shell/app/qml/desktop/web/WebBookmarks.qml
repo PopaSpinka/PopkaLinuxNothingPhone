@@ -5,6 +5,7 @@
 // список). Корзина (своё, НаомиФона) — закладка уходит сразу; под мышью встаёт следующая, поэтому второй щелчок
 // двойного (быстрее 400 мс) её не трогает.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 FocusScope {
@@ -44,7 +45,7 @@ FocusScope {
         dropped = Date.now()
         commit()
         // url — проверка: id — место в списке, и если список уже сдвинулся, браузер другую закладку не тронет
-        naomiWeb.send({ type: "bookmark-delete", id: b.id, url: b.url })
+        deskWeb.send({ type: "bookmark-delete", id: b.id, url: b.url })
     }
     function show(px, py) {
         x = px
@@ -70,7 +71,7 @@ FocusScope {
         const b = items.find(o => o.id === editing)
         const text = editor.text.trim()
         if (b && text && text !== b.title)
-            naomiWeb.send({ type: "bookmark-rename", id: editing, title: editor.text })
+            deskWeb.send({ type: "bookmark-rename", id: editing, title: editor.text })
         cancel()
     }
     function cancel() {
@@ -85,7 +86,7 @@ FocusScope {
     Plate {
         x: 12; y: 12
         width: 208
-        title: "ИЗБРАННОЕ"
+        title: Ui.Lang.t("ИЗБРАННОЕ", "STARRED")
         note: String(list.items.length)
     }
 
@@ -98,8 +99,8 @@ FocusScope {
     Column {   // пусто
         visible: list.items.length === 0
         x: 12; y: 40
-        Caps11 { height: 18; verticalAlignment: Text.AlignVCenter; text: "ПОКА ПУСТО" }
-        Caps11 { height: 18; verticalAlignment: Text.AlignVCenter; text: "★ В СТРОКЕ АДРЕСА — СЮДА" }
+        Caps11 { height: 18; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("ПОКА ПУСТО", "NOTHING YET") }
+        Caps11 { height: 18; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("★ В СТРОКЕ АДРЕСА — СЮДА", "★ IN THE ADDRESS BAR ADDS HERE") }
     }
 
     Repeater {
@@ -216,7 +217,7 @@ FocusScope {
         x: 12; y: 40 + list.shown * 40
         height: 20
         verticalAlignment: Text.AlignVCenter
-        text: "…И ЕЩЁ " + (list.items.length - list.shown)
+        text: Ui.Lang.t("…И ЕЩЁ ", "…AND ") + (list.items.length - list.shown) + Ui.Lang.t("", " MORE")
     }
 
     // поле правки имени — то же, что строка адреса: моно 13, выделение янтарём, каретка янтарная
@@ -239,7 +240,7 @@ FocusScope {
             visible: editor.text === ""
             height: parent.height
             verticalAlignment: Text.AlignVCenter
-            text: "Название"
+            text: Ui.Lang.t("Название", "Name")
             font: editor.font
             color: DeskStyle.dim
         }

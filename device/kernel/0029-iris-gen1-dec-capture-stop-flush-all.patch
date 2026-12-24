@@ -1,0 +1,24 @@
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -195,10 +195,20 @@
+ 
+ 	if (inst->domain == DECODER) {
+ 		if (inst->state == IRIS_INST_STREAMING) {
++			/*
++			 * Stopping CAPTURE while the decoder is running (not in a
++			 * resolution change) must flush both ports, as venus does
++			 * (vdec_stop_capture(), VENUS_DEC_STATE_DECODING). With
++			 * HFI_FLUSH_OUTPUT alone the SC7280 gen1 firmware does not
++			 * answer and then raises a fatal sys error (0xdeadbead).
++			 * Every close() of a running decoder takes this path:
++			 * v4l2_m2m_ctx_release() releases the CAPTURE queue first.
++			 */
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+ 				flush_type = HFI_FLUSH_ALL;
+ 			else if (V4L2_TYPE_IS_CAPTURE(plane))
+-				flush_type = HFI_FLUSH_OUTPUT;
++				flush_type = inst->sub_state & IRIS_INST_SUB_DRC ?
++					     HFI_FLUSH_OUTPUT : HFI_FLUSH_ALL;
+ 
+ 			reinit_completion(&inst->flush_completion);
+ 

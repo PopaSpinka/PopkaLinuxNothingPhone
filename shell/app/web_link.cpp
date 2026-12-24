@@ -1,5 +1,7 @@
 #include "web_link.h"
 
+#include "desktop_screen.h"   // трасса кадров стола: когда страница сказала «перестроилась»
+
 #include <QDBusConnection>
 #include <QDBusError>
 #include <QDir>
@@ -9,6 +11,9 @@
 #include <QLocalSocket>
 #include <QLoggingCategory>
 #include <QUrl>
+
+#include <chrono>
+#include <cstdio>
 
 Q_LOGGING_CATEGORY(lcWeb, "naomi.web")
 
@@ -179,6 +184,10 @@ void WebLink::handle(QLocalSocket *socket, const QVariantMap &m)
             m_fullscreen = on;
             emit fullscreenChanged();
         }
+    } else if (type == "resized") {   // страница перестроилась под новый размер окна (scripts/resized.js)
+        const int step = m.value("step").toInt();
+        mark(QStringLiteral("страница: шаг %1").arg(step));
+        emit pageResized(step);
     } else if (type == "contextmenu") {
         emit contextMenu(m.value("tab", -1).toInt());
     } else if (type == "field") {
@@ -189,6 +198,14 @@ void WebLink::handle(QLocalSocket *socket, const QVariantMap &m)
             emit freezeDesk(true);
         }
     }
+}
+
+void WebLink::mark(const QString &text)
+{
+    if (FILE *f = DesktopScreen::trace())
+        fprintf(f, "w,%lld,%s\n",
+                (long long)std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count(), qPrintable(text)), fflush(f);
 }
 
 void WebLink::send(const QVariantMap &message)

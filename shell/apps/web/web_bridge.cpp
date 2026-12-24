@@ -2,11 +2,14 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLocalSocket>
 #include <QWindow>
+
+#include <sched.h>
 
 namespace {
 constexpr int kRetryMs = 3000;   // RETRY_MS bridge.js НаомиОС
@@ -16,6 +19,8 @@ WebBridge::WebBridge(QObject *parent)
     : QObject(parent)
     , m_socket(new QLocalSocket(this))
 {
+    m_sprintEnd.setSingleShot(true);
+    connect(&m_sprintEnd, &QTimer::timeout, this, &WebBridge::endSprint);
     m_retry.setSingleShot(true);
     m_retry.setInterval(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &WebBridge::connectToShell);
@@ -34,6 +39,56 @@ void WebBridge::connectToShell()
 {
     m_socket->abort();
     m_socket->connectToServer(qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::tempPath()) + "/naomi-web.sock");
+}
+
+// большие ядра: ёмкость (cpu_capacity) не меньше 3/4 наибольшей; пусто — узнать не удалось или все ядра равны
+static cpu_set_t bigCores()
+{
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    QList<QPair<int, int>> cores;
+    int top = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        QFile f(QStringLiteral("/sys/devices/system/cpu/cpu%1/cpu_capacity").arg(cpu));
+        if (!f.open(QIODevice::ReadOnly))
+            break;
+        const int capacity = f.readAll().trimmed().toInt();
+        cores.append({cpu, capacity});
+        top = qMax(top, capacity);
+    }
+    int big = 0;
+    for (const auto &[cpu, capacity] : cores)
+        if (capacity * 4 >= top * 3) {
+            CPU_SET(cpu, &set);
+            ++big;
+        }
+    if (big == cores.size())
+        CPU_ZERO(&set);
+    return set;
+}
+
+void WebBridge::sprint(qint64 pid, int ms)
+{
+    static const cpu_set_t big = bigCores();
+    if (pid <= 0 || !CPU_COUNT(&big))
+        return;
+    if (m_sprintPid != pid) {
+        endSprint();
+        // номер процесса — он же номер его главного потока; остальные потоки процесса не трогаем
+        if (sched_getaffinity(pid_t(pid), sizeof m_sprintWas, &m_sprintWas) != 0
+            || sched_setaffinity(pid_t(pid), sizeof big, &big) != 0)
+            return;
+        m_sprintPid = pid;
+    }
+    m_sprintEnd.start(ms);
+}
+
+void WebBridge::endSprint()
+{
+    if (!m_sprintPid)
+        return;
+    sched_setaffinity(pid_t(m_sprintPid), sizeof m_sprintWas, &m_sprintWas);   // процесса уже нет — не беда
+    m_sprintPid = 0;
 }
 
 void WebBridge::send(const QVariantMap &message)

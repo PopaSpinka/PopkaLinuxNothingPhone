@@ -1,0 +1,79 @@
+#!/bin/bash
+# Одно испытание модуля Iris из другого пакета на установленном нашем ядре 7.2.9 (r111, r113…). Запуск с Mac после сохранения работы.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+phone=${NAOMI_PHONE:-$USER@nothing.local}
+ssh_opts=(-o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=8)
+kernel=linux-postmarketos-qcom-sc7280
+apk=${1:-images/$kernel-7.2.9-r113.apk}   # пакет, из которого взять модуль: tools/iris-once images/…-r114.apk
+module=usr/lib/modules/7.2.9/kernel/drivers/media/platform/qcom/iris/qcom-iris.ko.zst
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/qcom-iris.ko"; rmdir "$tmp"' EXIT
+tar -xOf "$apk" "$module" | zstd -dq >"$tmp/qcom-iris.ko"
+hash=$(shasum -a 256 "$tmp/qcom-iris.ko" | cut -d' ' -f1)
+stage=$(ssh "${ssh_opts[@]}" "$phone" 'mktemp -d /tmp/iris-stage.XXXXXXXX')
+[[ "$stage" =~ ^/tmp/iris-stage\.[a-zA-Z0-9]+$ ]]
+ssh "${ssh_opts[@]}" "$phone" "cat >$stage/module" <"$tmp/qcom-iris.ko"
+# Команды в аргументе, stdin для sudo.
+script=$(cat <<'SCRIPT'
+set -eu
+[ "$(uname -r)" = 7.2.9 ]
+apk info -e -v linux-postmarketos-qcom-sc7280 | grep -qE -- '-7\.2\.9-r1[0-9][0-9]$'
+dir=/etc/naomi-iris-once
+conf=/etc/modprobe.d/naomi-iris-test.conf
+unit=/etc/systemd/system/naomi-iris-once.service
+link=/etc/systemd/system/sysinit.target.wants/naomi-iris-once.service
+for p in "$dir" "$conf" "$unit" "$link"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then echo "Уже есть $p"; exit 1; fi
+done
+mkdir -m 700 "$dir"
+rollback() {
+    rm -f "$conf" "$link" "$unit" "$dir/qcom-iris.ko" "$dir/load"
+    rmdir "$dir"
+}
+trap rollback EXIT
+install -m 600 "$1/module" "$dir/qcom-iris.ko"
+echo "$2  $dir/qcom-iris.ko" | sha256sum -c -
+[ "$(modinfo -F name "$dir/qcom-iris.ko")" = qcom_iris ]
+[ "$(modinfo -F vermagic "$dir/qcom-iris.ko")" = "$(modinfo -F vermagic qcom-iris)" ]
+cat >"$dir/load" <<\LOAD
+set -eu
+cd /etc/naomi-iris-once
+rm -f /etc/modprobe.d/naomi-iris-test.conf /etc/systemd/system/sysinit.target.wants/naomi-iris-once.service /etc/systemd/system/naomi-iris-once.service
+sync
+if [ ! -d /sys/module/qcom_iris ]; then
+    if modprobe -a videobuf2_dma_contig v4l2_mem2mem && insmod ./qcom-iris.ko; then
+        touch /run/naomi-iris-once
+    else
+        modprobe --ignore-install qcom_iris
+    fi
+fi
+rm -f qcom-iris.ko load
+cd /
+rmdir /etc/naomi-iris-once
+LOAD
+cat >"$unit" <<\UNIT
+[Unit]
+Description=One boot with test Iris encoder
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /etc/naomi-iris-once/load
+UNIT
+ln -s "$unit" "$link"
+printf "blacklist qcom_iris\ninstall qcom_iris /bin/true\n" >"$conf"
+sync
+systemctl reboot
+trap - EXIT
+SCRIPT
+)
+[[ "$script" != *"'"* ]]
+PHONE=$phone
+. tools/phone-root
+if [ -x "$KC" ] && keychain exists; then
+    keychain run "sh -c '$script' sh '$stage' '$hash'"
+else
+    ssh -tt "${ssh_opts[@]}" "$phone" "sudo sh -c '$script' sh '$stage' '$hash'"
+fi

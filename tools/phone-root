@@ -1,0 +1,19 @@
+# Общая часть tools/phone, kernel, webengine, libcamera и iris-once.
+# PHONE и SSH задаёт вызывающий сценарий.
+KC_DIR="$HOME/Library/Application Support/NaomiNothing"
+KC="$KC_DIR/phone-keychain"
+host=${PHONE#*@}
+keychain() {
+    [[ "$PHONE" == "$host" || "$PHONE" == "$(id -un)@$host" ]] || return 2
+    [ -x "$KC" ] || { echo "Сначала tools/phone keychain save" >&2; return 3; }
+    "$KC" "$1" "$host" "${2:-}"
+}
+phone_root() {
+    if [ -n "${NAOMI_SUDO:-}" ]; then
+        printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' $1"
+    elif [ -x "$KC" ] && keychain exists; then
+        keychain run "$1"
+    else
+        ssh -t "$PHONE" "sudo $1"
+    fi
+}

@@ -37,6 +37,21 @@ WebEngineView {
     Timer { id: paintedLater; interval: 300; onTriggered: view.painted = true }
     Timer { interval: 10000; running: view.shown && !view.painted; onTriggered: view.painted = true }
     // заморожена — скрыта (движок замораживает только невидимую), потом — Frozen; оттаяла — наоборот
+    // Окно сменило размер — столу нужен миг, когда страница нарисована в новом (docs/WEB.md, «Окно меняет вид без
+    // мусора»): размер содержимого движок меняет, когда кадр страницы с новой раскладкой уже принят к показу
+    // (не раньше) — это и есть знак; только первые 1,5 с после смены размера окна, дальше страница живёт сама
+    property double resizedAt: 0
+    onWidthChanged: resized()
+    onHeightChanged: resized()
+    function resized() {
+        resizedAt = Date.now()
+        if (shown)
+            webBridge.sprint(renderProcessPid, 600)   // странице сейчас перестраиваться — сразу на большие ядра
+    }
+    onContentsSizeChanged: {
+        if (shown && Date.now() - resizedAt < 1500)
+            webBridge.send({ type: "resized", step: 2 })
+    }
     readonly property bool frozen: browser.frozen
     readonly property bool shown: tabId === browser.activeId
     visible: shown && !frozen
@@ -144,6 +159,11 @@ WebEngineView {
     onJavaScriptConsoleMessage: (level, message, line, source) => {
         if (message === "naomi:painted") {
             painted = true
+            return
+        }
+        if (message === "naomi:resized") {   // scripts/resized.js: страница разложена по-новому — столу
+            if (shown)
+                webBridge.send({ type: "resized", step: 1 })
             return
         }
         if (!newtab)

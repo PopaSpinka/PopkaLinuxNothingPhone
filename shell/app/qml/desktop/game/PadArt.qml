@@ -10,6 +10,7 @@ import QtQuick
 import QtQuick.Shapes
 import ".."
 import "pad.js" as Pad
+import Naomi.Ui as Ui
 
 Item {
     id: art
@@ -36,8 +37,8 @@ Item {
             return grp.some(i => isSet(i))
         return asIs ? !!nat[id] : !!keys[id]
     }
-    function val(id) { return asIs ? (nat[id] || "") : Pad.kshort(keys[id]) }
-    function chipVal(id) { return Pad.GROUPS[id] ? Pad.groupSum(id, keys, nat, asIs) : (val(id) || "—") }
+    function val(id) { return asIs ? Pad.tr(nat[id] || "", Ui.Lang.en) : Pad.kshort(keys[id], Ui.Lang.en) }
+    function chipVal(id) { return Pad.GROUPS[id] ? Pad.groupSum(id, keys, nat, asIs, Ui.Lang.en) : (val(id) || "—") }
     function stroke(id, hover) {
         return lit(id) ? DeskStyle.amber : hover ? DeskStyle.text : isSet(id) ? DeskStyle.amberA(0.55) : DeskStyle.muted
     }
@@ -91,7 +92,7 @@ Item {
         border.color: art.stroke(cid, hovered)
         Caps {
             anchors.centerIn: parent
-            text: Pad.CTL[sh.cid].n
+            text: Pad.tr(Pad.CTL[sh.cid].n, Ui.Lang.en)
             font.pixelSize: 13
             font.weight: Font.Medium
             color: art.ink(sh.cid)
@@ -325,7 +326,7 @@ Item {
             y: -26
             height: 12
             verticalAlignment: Text.AlignVCenter
-            text: Pad.LNAME[ch.cid]
+            text: Pad.tr(Pad.LNAME[ch.cid], Ui.Lang.en)
             font.family: DeskStyle.mono
             font.pixelSize: 10
             font.letterSpacing: 10 * 0.14

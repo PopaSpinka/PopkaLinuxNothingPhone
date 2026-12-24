@@ -5,7 +5,12 @@
 // Как и enc-probe, пишет шаг в журнал на диске ДО действия (fsync).
 //   ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -frames 60 -c:v libvpx-vp9 -b:v 2M -f ivf t720.ivf
 //   dec-probe [-d /dev/video0] [-c h264|hevc|vp9] [-w 1280] [-h 720] [-s стоп_после_шага] [-l журнал] [-o кадры.nv12]
-//             [-P байт] файл
+//             [-P байт] [-k кадров:o|c|x|d] файл
+//   -k — остановить посреди раскодирования, когда получено столько кадров: o — STREAMOFF входа, потом выхода;
+//        c — выхода, потом входа; x — просто закрыть; d — STOP декодеру и не ждать (docs/WEB.md, «Видеоблок падает»);
+//        f — перемотка посреди потока, как делает GStreamer: STREAMOFF обеих очередей, STREAMON обеих, поток сначала
+//   -r раз:f|s — после последнего кадра начать поток заново столько раз: f — STREAMOFF и STREAMON обеих очередей
+//        (перемотка после конца, GStreamer), s — START декодеру без остановки очередей (Chromium)
 // Собрать на телефоне: gcc -O2 -o dec-probe dec-probe.c
 #include <errno.h>
 #include <fcntl.h>
@@ -53,7 +58,7 @@ static double now(void)
 struct buf { void *p; size_t len; };
 static unsigned char *data;
 static size_t dlen, dpos;
-static int is_hevc, is_vp9, pad_to;   // pad_to: дополнить кадр нулями до стольких байт (драйвер поднимет частоту блока)
+static int is_hevc, is_vp9, pad_to, kill_at, repeat; static char kill_mode, repeat_mode = 'f';   // pad_to: дополнить кадр нулями до стольких байт (драйвер поднимет частоту блока)
 
 // следующий кадр: от метки AUD до следующей метки AUD
 static size_t next_au(size_t from)
@@ -78,7 +83,7 @@ int main(int argc, char **argv)
 {
     const char *dev = "/dev/video0", *logp = "dec-probe.log", *out = NULL, *codec = "h264";
     int w = 1280, h = 720, o;
-    while ((o = getopt(argc, argv, "d:w:h:c:s:l:o:P:")) != -1) {
+    while ((o = getopt(argc, argv, "d:w:h:c:s:l:o:P:k:r:")) != -1) {
         switch (o) {
         case 'd': dev = optarg; break;
         case 'w': w = atoi(optarg); break;
@@ -88,6 +93,8 @@ int main(int argc, char **argv)
         case 'l': logp = optarg; break;
         case 'o': out = optarg; break;
         case 'P': pad_to = atoi(optarg); break;
+        case 'r': repeat = atoi(optarg); if (strchr(optarg, ':')) repeat_mode = strchr(optarg, ':')[1]; break;
+        case 'k': kill_at = atoi(optarg); kill_mode = strchr(optarg, ':') ? strchr(optarg, ':')[1] : 'x'; break;
         }
     }
     if (optind >= argc) { fprintf(stderr, "нужен файл\n"); return 1; }
@@ -141,6 +148,9 @@ int main(int argc, char **argv)
     int of = out ? open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
     double t0 = 0, tlast = 0;
     long outbytes = 0;
+    int last_seen, last_index = -1, pass = 0;
+again:
+    last_seen = 0;
     for (;;) {
         while (nfree > 0 && dpos < dlen) {
             size_t start = dpos, e, n;
@@ -177,12 +187,16 @@ int main(int argc, char **argv)
         int pr = poll(&pf, 1, 3000);
         if (pr == 0) { say("   3 с тишины: отдано %d, получено %d", sent, got); break; }
         if (pf.revents & POLLERR && !(pf.revents & (POLLPRI | POLLOUT))) { say("   POLLERR"); break; }
+        static int errs;                        // POLLERR вместе с POLLOUT без конца — сеанс сломан, не крутиться впустую
+        if (pf.revents & POLLERR) { if (++errs > 500) { say("   POLLERR без конца: отдано %d, получено %d", sent, got); break; } usleep(2000); }
+        else errs = 0;
         if (pf.revents & POLLPRI) {
             struct v4l2_event ev;
             while (ioctl(fd, VIDIOC_DQEVENT, &ev) == 0) {
                 if (ev.type == V4L2_EVENT_EOS) say("   событие: конец потока");
                 if (ev.type != V4L2_EVENT_SOURCE_CHANGE || cap_on) continue;
                 say("   событие: размер известен");
+                if (ncap) goto cap_start;       // перемотка способом w: буферы выхода уже есть, только запустить
                 step("формат выхода (CAPTURE), REQBUFS, mmap");
                 struct v4l2_format fc = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
                 ioctl(fd, VIDIOC_G_FMT, &fc);
@@ -202,6 +216,7 @@ int main(int argc, char **argv)
                     bc[i].p = mmap(NULL, pl.length, PROT_READ, MAP_SHARED, fd, pl.m.mem_offset);
                 }
                 say("   ок: %d буферов (минимум %d)", ncap, mc.value);
+cap_start:
                 step("STREAMON выхода и QBUF его буферов");
                 t = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
                 if (ioctl(fd, VIDIOC_STREAMON, &t) < 0) { say("   STREAMON выход: %s", strerror(errno)); return 1; }
@@ -224,15 +239,79 @@ int main(int argc, char **argv)
                 if (pl.bytesused) {
                     if (got == 0) say("   первый кадр: %u байт", pl.bytesused);
                     got++; outbytes += pl.bytesused; tlast = now();
+                    if (kill_at && got == kill_at && strchr("fwpg", kill_mode)) {
+                        say("   перемотка посреди потока (%d кадров)", got);
+                        kill_at = 0; last_index = -1;
+                        goto restart;
+                    }
+                    if (kill_at && got == kill_at) {
+                        say("   стоп посреди потока (%d кадров), способ %c", got, kill_mode);
+                        int to = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, tc = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+                        double a = now();
+                        if (kill_mode == 'o') { ioctl(fd, VIDIOC_STREAMOFF, &to); say("   STREAMOFF входа: %.2f с", now() - a); ioctl(fd, VIDIOC_STREAMOFF, &tc); }
+                        if (kill_mode == 'c') { ioctl(fd, VIDIOC_STREAMOFF, &tc); say("   STREAMOFF выхода: %.2f с", now() - a); ioctl(fd, VIDIOC_STREAMOFF, &to); }
+                        if (kill_mode == 'd') { struct v4l2_decoder_cmd dc = { .cmd = V4L2_DEC_CMD_STOP }; ioctl(fd, VIDIOC_DECODER_CMD, &dc); }
+                        say("   остановлено за %.2f с, закрываю", now() - a);
+                        a = now(); close(fd); say("   закрыто за %.2f с", now() - a);
+                        return 0;
+                    }
                     if (of >= 0 && got <= 3) write(of, bc[b.index].p, pl.bytesused);
                 }
-                if (b.flags & V4L2_BUF_FLAG_LAST) { say("   последний кадр"); break; }
+                if (b.flags & V4L2_BUF_FLAG_LAST) { say("   последний кадр"); last_seen = 1; last_index = b.index; break; }
                 qcap(fd, b.index);
             }
         }
     }
     if (got > 1) say("   раскодировано %d кадров за %.2f с = %.1f к/с", got, tlast - t0, got / (tlast - t0));
     else say("   раскодировано кадров: %d", got);
+
+    if (last_seen && pass < repeat) {
+        int r, to, tc;
+restart:
+        to = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; tc = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        pass++;
+        if (last_index < 0 || repeat_mode == 'f' || repeat_mode == 'g') {
+            say("   проход %d: STREAMOFF и STREAMON обеих очередей", pass + 1);
+            r = ioctl(fd, VIDIOC_STREAMOFF, &to); say("   STREAMOFF входа: %s", r ? strerror(errno) : "ок");
+            r = ioctl(fd, VIDIOC_STREAMOFF, &tc); say("   STREAMOFF выхода: %s", r ? strerror(errno) : "ок");
+            if (kill_mode == 'g' || repeat_mode == 'g') {   // порядок GStreamer: сначала выход и его буферы, потом вход
+                r = ioctl(fd, VIDIOC_STREAMON, &tc); say("   способ g: STREAMON выхода первым: %s", r ? strerror(errno) : "ок");
+                for (int i = 0; i < ncap; i++)
+                    if (qcap(fd, i) < 0) { say("   QBUF выход %d: %s", i, strerror(errno)); return 1; }
+                r = ioctl(fd, VIDIOC_STREAMON, &to); say("   STREAMON входа: %s", r ? strerror(errno) : "ок");
+                if (r) return 1;
+                nfree = 0;
+                for (int i = nout - 1; i >= 0; i--) free_out[nfree++] = i;
+                dpos = 0; eos_sent = 0; got = 0; sent = 0; t0 = now();
+                goto again;
+            }
+            r = ioctl(fd, VIDIOC_STREAMON, &to); say("   STREAMON входа: %s", r ? strerror(errno) : "ок");
+            if (kill_mode == 'w') {             // как при первом запуске: кадр на вход, ждать «размер известен», потом выход
+                say("   способ w: выход запустим после события размера");
+                nfree = 0;
+                for (int i = nout - 1; i >= 0; i--) free_out[nfree++] = i;
+                cap_on = 0; dpos = 0; eos_sent = 0; got = 0; sent = 0; t0 = now();
+                goto again;
+            }
+            if (kill_mode == 'p') {             // пауза: упадёт ли прошивка ещё до запуска выхода
+                struct pollfd pp = { .fd = fd, .events = POLLPRI };
+                int q = poll(&pp, 1, 700);
+                say("   способ p: 0,7 с после STREAMON входа: poll=%d revents=%#x", q, pp.revents);
+            }
+            r = ioctl(fd, VIDIOC_STREAMON, &tc); say("   STREAMON выхода: %s", r ? strerror(errno) : "ок");
+            nfree = 0;
+            for (int i = nout - 1; i >= 0; i--) free_out[nfree++] = i;
+            for (int i = 0; i < ncap; i++)
+                if (qcap(fd, i) < 0) { say("   QBUF выход %d: %s", i, strerror(errno)); return 1; }
+        } else {
+            struct v4l2_decoder_cmd dc = { .cmd = V4L2_DEC_CMD_START };
+            r = ioctl(fd, VIDIOC_DECODER_CMD, &dc);
+            say("   проход %d: START декодеру: %s", pass + 1, r ? strerror(errno) : "ок");
+            if (qcap(fd, last_index) < 0) say("   QBUF выход %d: %s", last_index, strerror(errno));
+        }
+        dpos = 0; eos_sent = 0; got = 0; sent = 0; t0 = now();
+        goto again;
+    }
 
     step("STREAMOFF и закрыть");
     t = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; ioctl(fd, VIDIOC_STREAMOFF, &t);

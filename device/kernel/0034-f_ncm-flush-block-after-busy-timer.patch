@@ -1,0 +1,91 @@
+From: PopkaLinuxNothingPhone
+Subject: [PATCH] usb: gadget: f_ncm: do not leave a block unsent when the flush timer finds no free request
+
+f_ncm collects datagrams into a block (NTB) and sends it when it is
+full, when it holds TX_MAX_NUM_DPE datagrams, or 300 us after the first
+datagram went in (task_timer). The timer is started once per block. Its
+handler calls eth_start_xmit(NULL), which returns NETDEV_TX_BUSY when
+every TX request is in flight - the normal state in the middle of a
+burst. Nothing starts the timer again, so the tail of the burst stays in
+the block until later traffic fills it up or brings it to 32 datagrams.
+
+Seen on the Nothing Phone (1) streaming its desktop to a Raspberry Pi 5
+over USB (14 December 2026, docs/DESKTOP.md): after every large video
+frame (about 500 kB sent in 13 ms) the last 7 to 11 kB did not leave the
+phone for 0.7 to 1.5 s with a ping running, 3 s and more without one;
+replies to pings queued behind it. The receiver took the cable for dead
+and moved to Wi-Fi. usbmon on the host showed IN URBs pending all that
+time; the dwc3 trace showed datagrams accepted by eth_start_xmit and no
+request queued.
+
+Let the timer handler come back every 300 us while the answer is "busy"
+and the block still holds data (bounded, and not while the bus is
+suspended - u_ether wakes the host itself). As a second line, start the
+timer when a datagram is added to a block whose timer is no longer
+running.
+
+---
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -76,6 +76,7 @@
+ 	struct sk_buff			*skb_tx_ndp;
+ 	u16				ndp_dgram_count;
+ 	struct hrtimer			task_timer;
++	unsigned int			tx_flush_retries;
+ };
+ 
+ static inline struct f_ncm *func_to_ncm(struct usb_function *f)
+@@ -107,6 +108,13 @@
+ #define TX_TIMEOUT_NSECS	300000
+ 
+ /*
++ * The flush timer finds no free TX request while a burst is still on the
++ * wire: try again this many times (TX_TIMEOUT_NSECS apart) before leaving
++ * the flush to the next datagram.
++ */
++#define TX_FLUSH_RETRIES	1000
++
++/*
+  * Although max mtu as dictated by u_ether is 15412 bytes, setting
+  * max_segment_size to 15426 would not be efficient. If user chooses segment
+  * size to be (>= 8192), then we can't aggregate more than one buffer in each
+@@ -1096,6 +1104,16 @@
+ 				      HRTIMER_MODE_REL_SOFT);
+ 		}
+ 
++		/*
++		 * The block may have outlived its timer: the timer fired
++		 * while every TX request was in flight and could not flush.
++		 * Without a new timer the block would wait until it fills up
++		 * or holds TX_MAX_NUM_DPE datagrams.
++		 */
++		if (!hrtimer_active(&ncm->task_timer))
++			hrtimer_start(&ncm->task_timer, TX_TIMEOUT_NSECS,
++				      HRTIMER_MODE_REL_SOFT);
++
+ 		/* Add the datagram position entries */
+ 		ntb_ndp = skb_put_zero(ncm->skb_tx_ndp, dgram_idx_len);
+ 
+@@ -1158,7 +1176,21 @@
+ 		 *
+ 		 * This will call directly into u_ether's eth_start_xmit()
+ 		 */
+-		netdev->netdev_ops->ndo_start_xmit(NULL, netdev);
++		if (netdev->netdev_ops->ndo_start_xmit(NULL, netdev) ==
++		    NETDEV_TX_BUSY &&
++		    READ_ONCE(ncm->skb_tx_data) &&
++		    !ncm->port.is_suspend &&
++		    ncm->tx_flush_retries++ < TX_FLUSH_RETRIES) {
++			/*
++			 * No free TX request: a burst is still going out and
++			 * the datagrams stay in the block. Come back shortly
++			 * instead of leaving them there until more traffic
++			 * arrives. (A suspended bus is woken by u_ether.)
++			 */
++			hrtimer_forward_now(data, ns_to_ktime(TX_TIMEOUT_NSECS));
++			return HRTIMER_RESTART;
++		}
++		ncm->tx_flush_retries = 0;
+ 	}
+ 	return HRTIMER_NORESTART;
+ }

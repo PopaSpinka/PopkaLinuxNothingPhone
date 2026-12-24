@@ -14,6 +14,8 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include <sched.h>
+
 class QLocalSocket;
 
 class WebBridge : public QObject
@@ -24,6 +26,11 @@ class WebBridge : public QObject
 public:
     explicit WebBridge(QObject *parent = nullptr);
     Q_INVOKABLE void send(const QVariantMap &message);
+    // Рывок: главный поток процесса страницы — на большие ядра на ms миллисекунд (docs/SMOOTH.md, «Рывок страницы
+    // при смене размера окна»). Окно сменило размер — странице сразу 150–300 мс сплошной работы, а планировщик
+    // начинает её на малом ядре и переносит на большое только через 50–60 мс (замер 14 декабря 2026: Википедия
+    // 285 → 220 мс до нового кадра). Потом — как было. pid — renderProcessPid страницы
+    Q_INVOKABLE void sprint(qint64 pid, int ms);
 
 signals:
     void linked();                            // связь есть, hello ушёл — пора прислать всё
@@ -37,10 +44,14 @@ protected:
 
 private:
     void connectToShell();
+    void endSprint();
     void read();
 
     QLocalSocket *m_socket;
     QTimer m_retry;
     bool m_fullscreen = false;
+    qint64 m_sprintPid = 0;      // кому сейчас сужен выбор ядер
+    cpu_set_t m_sprintWas;       // и каким он был
+    QTimer m_sprintEnd;
     int m_cursor = -1;   // последняя форма курсора, что ушла столу (Qt::CursorShape)
 };

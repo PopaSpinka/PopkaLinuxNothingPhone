@@ -1,4 +1,4 @@
-// Браузер на столе — общее у полосы окна и панели (docs/WEB.md): вкладки от браузера (naomiWeb), строка адреса,
+// Браузер на столе — общее у полосы окна и панели (docs/WEB.md): вкладки от браузера (deskWeb), строка адреса,
 // бег черты «грузится», щелчки по вкладкам и команды браузеру. Как у bcdesk: строка адреса и вкладки одни —
 // рисуются там, где сейчас полоса (над окном или на панели, в режиме панели).
 import QtQuick
@@ -8,11 +8,11 @@ QtObject {
     id: st
 
     // ---------- от браузера ----------
-    readonly property var tabs: naomiWeb.tabs
-    readonly property int active: naomiWeb.active
+    readonly property var tabs: deskWeb.tabs
+    readonly property int active: deskWeb.active
     readonly property var activeTab: tabs.find(t => t.id === active) || null
-    readonly property var bookmarks: naomiWeb.bookmarks
-    readonly property var downloads: naomiWeb.downloads
+    readonly property var bookmarks: deskWeb.bookmarks
+    readonly property var downloads: deskWeb.downloads
 
     // ---------- строка адреса ----------
     property bool focused: false          // в строке печатают (web_focused)
@@ -59,7 +59,7 @@ QtObject {
             sent = text
             sentTimer.restart()
         }
-        naomiWeb.send({ type: "navigate", id: active, text: text })
+        deskWeb.send({ type: "navigate", id: active, text: text })
         raiseRequested()
     }
     // «+» и Ctrl+T (webframe_new_tab): полоса не меняется, пока браузер не пришлёт вкладку, а клавиатура — уже строке.
@@ -72,7 +72,7 @@ QtObject {
         newTabPending = true
         pendingFrom = active
         pendingTimer.restart()
-        naomiWeb.send({ type: "new-tab" })
+        deskWeb.send({ type: "new-tab" })
         focusField("")
     }
     readonly property Timer pendingTimer: Timer {
@@ -111,7 +111,7 @@ QtObject {
         if (button === Qt.RightButton) {
             if (t.draft)
                 return
-            naomiWeb.send({ type: "focus" })
+            deskWeb.send({ type: "focus" })
             tabMenu(t.id)
             return
         }
@@ -121,7 +121,7 @@ QtObject {
         if (t.id !== active || newTabPending) {
             newTabPending = false
             pendingTimer.stop()
-            naomiWeb.send({ type: "activate", id: t.id })
+            deskWeb.send({ type: "activate", id: t.id })
         } else if (!t.pinned && tabClickId === t.id && now - tabClickAt < DeskStyle.doubleClickMs) {
             tabClickId = -1
             focusField(null)
@@ -134,7 +134,7 @@ QtObject {
     function close(id) {
         if (id === active && focused)
             blurField(true)
-        naomiWeb.send({ type: "close", id: id })
+        deskWeb.send({ type: "close", id: id })
     }
 
     // ---------- бег «грузится» (web_tab_line) ----------
@@ -162,11 +162,11 @@ QtObject {
     }
     onActiveChanged: arrived()
     // Пришла новая вкладка после «+» — полоса показывает её; ушёл адрес — «отправленное» больше не нужно. Вкладки и
-    // открытая приходят одним сигналом (naomiWeb.tabsChanged), но tabs и active обновляются по очереди: в
+    // открытая приходят одним сигналом (deskWeb.tabsChanged), но tabs и active обновляются по очереди: в
     // onTabsChanged active был ещё прежний, ожидание не снималось, и черновик секунду стоял вкладкой «Новая вкладка»
-    // рядом со строкой, пока не срабатывал pendingTimer (замер 20 ноября 2026). Поэтому — по обоим и с naomiWeb.active
+    // рядом со строкой, пока не срабатывал pendingTimer (замер 20 ноября 2026). Поэтому — по обоим и с deskWeb.active
     function arrived() {
-        const id = naomiWeb.active
+        const id = deskWeb.active
         if (newTabPending && id !== pendingFrom) {
             newTabPending = false
             pendingTimer.stop()

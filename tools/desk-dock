@@ -1,0 +1,45 @@
+#!/bin/bash
+# Переход окна браузера стола «в панель» и обратно: что видит глаз кадр за кадром и на что уходит время
+# (docs/DESKTOP.md, «Переход браузера в панель»; docs/DIAG.md, «Переход окна: кино и трасса»).
+#
+#   tools/desk-dock run ИМЯ [раз] [адрес]  — щёлкнуть кнопку «в панель» / «в окно» раз (по умолчанию 2: туда и обратно);
+#                                    на каждый щелчок — трасса кадров стола, события потока интерфейса и кино
+#                                    (каждый кадр стола, уменьшенный вчетверо). Файлы — traces/desk/ИМЯ-N.*;
+#                                    адрес — сначала открыть эту страницу и дождаться загрузки
+#   tools/desk-dock show ИМЯ-N     — сводка по записи ещё раз
+#   tools/desk-dock sheet ИМЯ-N [от мс] [до мс] — кадры кино одной картинкой (traces/desk/ИМЯ-N.sheet.jpg)
+#
+# FILM=0 перед командой — без кино: съёмка добавляет к кадру стола до 10 мс, времена кадров мерить без неё.
+# PROF=1 — ещё и выборки стека потока интерфейса оболочки (ИМЯ-N.samp): на что ушло время в событии —
+#   tools/desk-late stack ИМЯ-N 'MouseButtonRelease'
+# Нужны: NAOMI_PHONE=<логин>@<адрес телефона>, стол на мониторе, окно браузера открыто (tools/desk-late setup).
+# Сводка: «щелчок → стол перестроился → первый кадр страницы нового размера → страница успокоилась», кадры стола
+# дольше 8 мс и события потока интерфейса дольше 4 мс в переходе, разрывы между кадрами страницы.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PY=tools/desk-dock.py
+OUT=traces/desk
+mkdir -p "$OUT"
+case "${1:-}" in
+run)
+    PHONE="${NAOMI_PHONE:?нужен NAOMI_PHONE=<логин>@<адрес телефона>}"
+    SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+    name=${2:?имя записи}; times=${3:-2}; url=${4:-}
+    scp -q -o BatchMode=yes $PY "$PHONE:/tmp/desk-dock.py"
+    for n in $(seq 1 "$times"); do
+        "${SSH[@]}" "FILM=${FILM:-1} PROF=${PROF:-0} python3 /tmp/desk-dock.py click /tmp/desk-dock '$url'" > "$OUT/$name-$n.info"
+        url=
+        film="${OUT:?}/${name:?}-${n:?}.film"
+        rm -rf "${OUT:?}/${name:?}-${n:?}.film"; mkdir -p "$film"
+        scp -q -o BatchMode=yes "$PHONE:/tmp/desk-dock/trace" "$OUT/$name-$n.trace"
+        scp -q -o BatchMode=yes "$PHONE:/tmp/desk-dock/web" "$OUT/$name-$n.web" 2>/dev/null || true
+        [ "${FILM:-1}" = 0 ] || scp -q -o BatchMode=yes "$PHONE:/tmp/desk-dock/film/*" "$film/"
+        [ "${PROF:-0}" != 1 ] || scp -q -o BatchMode=yes "$PHONE:/tmp/desk-dock/samp" "$OUT/$name-$n.samp"
+        python3 $PY show "$OUT/$name-$n"
+        sleep 2
+    done
+    ;;
+show)  python3 $PY show "$OUT/${2:?имя записи}" ;;
+sheet) python3 $PY sheet "$OUT/${2:?имя записи}" "${3:--30}" "${4:-700}" ;;
+*) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

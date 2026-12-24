@@ -33,6 +33,15 @@ void WebSurface::setCorner(qreal corner)
     emit outlineChanged();
 }
 
+void WebSurface::setPicture(const QRectF &picture)
+{
+    if (picture == m_picture)
+        return;
+    m_picture = picture;
+    update();
+    emit outlineChanged();
+}
+
 void WebSurface::setPixel(qreal pixel)
 {
     if (qFuzzyCompare(1 + pixel, 1 + m_pixel))
@@ -138,7 +147,15 @@ QSGNode *WebSurface::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data
         oldNode = nullptr;
     }
     QSGNode *node = QWaylandQuickShellSurfaceItem::updatePaintNode(oldNode, data);
-    cutToOutline(dynamic_cast<QSGSimpleTextureNode *>(node), m_outline, m_corner, QRectF(0, 0, width(), height()),
-                 m_pixel);
+    auto *texture = dynamic_cast<QSGSimpleTextureNode *>(node);
+    // прежний кадр на новом месте: пока кадр придержан (bufferLocked), Qt Wayland узел не трогает — прямоугольник
+    // ставим сами (cutToOutline оставляет его пустым, когда режет углы)
+    // Рисуется только там, где кадр есть: ниже уменьшенного кадра — фон окна, а не край текстуры, растянутый полосами
+    QRectF drawn(0, 0, width(), height());
+    if (texture && !m_picture.isEmpty()) {
+        texture->setRect(m_picture);
+        drawn &= m_picture;
+    }
+    cutToOutline(texture, m_outline, m_corner, drawn, m_pixel);
     return node;
 }

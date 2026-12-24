@@ -6,6 +6,7 @@
 //   спускать — вход от кабеля выключен: телефон живёт от батареи, пока заряд не опустится до верха коридора.
 // Напряжение, ток и заводскую защиту от жары прошивка ведёт сама: перезарядить батарею отсюда нельзя.
 // Без правки ядра файла нет — Available = false, служба только наблюдает.
+// Кабель от компьютера: прошивка берёт 0,1 А — служба поднимает предел входного тока до 0,5 А (0,9 А, если мало).
 // Проход — раз в 30 с и сразу, когда UPower сообщает о зарядке. Настройки — /var/lib/naomi/state/charge.conf.
 #pragma once
 
@@ -85,6 +86,7 @@ private:
     void setCal(Cal phase);
     enum class Lever { Charge, Hold, Drain };
     bool lever(Lever want, bool force = false);
+    void pcInput(bool plugged, bool inputOn, int ma, qint64 now);
 
     QTimer m_timer, m_soon;
     QString m_raw;                   // файл рычага; пусто — рычага нет
@@ -104,5 +106,9 @@ private:
     qint64 m_warmSince = 0;          // теплее 35 °C на кабеле — с каких пор
     bool m_plugged = false;
     int m_level = -1;
+    bool m_pcBoost = true;           // кабель от компьютера: поднимать предел входного тока (pcboost в charge.conf)
+    quint32 m_pcUa = 0;              // какой предел держим (0 — не наш случай: блок, нет кабеля, компьютер не узнал)
+    quint32 m_pcSaid = 0;            // о каком пределе уже написали в журнал
+    qint64 m_pcSince = 0;            // с каких пор батарея отдаёт (на 0,5 А) или берёт лишнее (на 0,9 А)
     int m_lowTicks = 0;              // подряд на 3 % и ниже без кабеля
 };

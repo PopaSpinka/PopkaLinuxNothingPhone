@@ -3,6 +3,7 @@
 // снизу — мощность батареи: в неё — бирюзой вверх, из неё — янтарём вниз (±3 Вт, больше — упирается в край). Под ними —
 // время: сутки — по три часа (12A 3 6 9 12P …), неделя — по дням. Данные — naomid History (DeskBattery.history).
 import QtQuick
+import Naomi.Ui as Ui
 import QtQuick.Shapes
 
 Item {
@@ -141,12 +142,12 @@ Item {
         }
     }
 
-    Small { y: 0; text: "ЗАРЯД" }
-    Small { y: chart.t2 - 15; text: "МОЩНОСТЬ" }
+    Small { y: 0; text: Ui.Lang.t("ЗАРЯД", "LEVEL") }
+    Small { y: chart.t2 - 15; text: Ui.Lang.t("МОЩНОСТЬ", "POWER") }
     Scale { x: chart.cw + 5; at: chart.t1; text: "100%" }
     Scale { x: chart.cw + 5; at: chart.t1 + chart.h1 / 2; text: "50%" }
     Scale { x: chart.cw + 5; at: chart.t1 + chart.h1; text: "0%" }
-    Scale { x: chart.cw + 5; at: chart.t2; text: "+" + chart.maxW + " Вт" }
+    Scale { x: chart.cw + 5; at: chart.t2; text: "+" + chart.maxW + Ui.Lang.t(" Вт", " W") }
     Scale { x: chart.cw + 5; at: chart.t2 + chart.h2; text: "−" + chart.maxW }
     Repeater {
         model: chart.ticks

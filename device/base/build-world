@@ -20,4 +20,6 @@ qt6-qtshadertools-dev
 qt6-qtwayland-dev
 qt6-qtwayland-private-dev
 ffmpeg-dev
+gstreamer-dev
+gst-plugins-base-dev
 pulseaudio-dev

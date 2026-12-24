@@ -1,5 +1,7 @@
 #!/bin/bash
 # Работа с телефоном с Mac по SSH (Wi-Fi). Описание — docs/PORT.md.
+#   tools/phone keychain save|check|forget — пароль sudo Nothing в связке ключей Mac
+#   tools/phone sudo 'команда' — выполнить на Nothing от root без интерактивного ввода
 #   tools/phone build   — собрать shell/ в двойнике на Mac (tools/twin) и положить готовое на телефон
 #   tools/phone build-on-phone — старый способ: собрать на самом телефоне (запасной)
 #   tools/phone slim [check] — из свежей Nura сделать нашу систему: убрать Phosh и программы Nura (docs/INSTALL.md)
@@ -29,7 +31,32 @@ PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "$PHONE")
 RT='export XDG_RUNTIME_DIR=/run/user/$(id -u);'
 
+. tools/phone-root
+
+if [[ -z "${NAOMI_PHONE:-}" && ( "${1:-}" == sudo || ( "${1:-}" == keychain && "${2:-}" != save ) ) && -s "$KC_DIR/address" ]]; then
+    read -r host <"$KC_DIR/address"
+    PHONE=$host
+fi
 case "${1:-}" in
+keychain)
+    case "${2:-}" in
+    save)
+        mkdir -p "$KC_DIR"
+        chmod 700 "$KC_DIR"
+        /usr/bin/clang -Wall -Werror -Wno-deprecated-declarations -framework Security tools/phone-keychain.c -o "$KC.new"
+        mv "$KC.new" "$KC"
+        keychain save
+        printf '%s\n' "$host" >"$KC_DIR/address"
+        ;;
+    check) keychain run 'test "$(id -u)" = 0 && echo "sudo Nothing OK"' ;;
+    forget) keychain forget; rm -f "$KC_DIR/address" ;;
+    *) echo "tools/phone keychain save|check|forget" >&2; exit 2 ;;
+    esac
+    ;;
+sudo)
+    [ "$#" = 2 ] || { echo "tools/phone sudo 'command'" >&2; exit 2; }
+    keychain run "$2"
+    ;;
 build|build-on-phone)
     "${SSH[@]}" 'mkdir -p ~/naomi/src ~/.local/share/fonts'
     rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" shell/ "$PHONE:naomi/src/"
@@ -71,15 +98,11 @@ slim)
     ;;
 install)
     # службы: оболочка (пользователя, автозапуск) и системная часть — naomid, шина, яркость, кнопка питания.
-    # Системной части нужен root: пароль sudo спросит телефон (или NAOMI_SUDO=пароль в окружении)
+    # Системной части нужен root: пароль из связки ключей или интерактивный ввод
     "${SSH[@]}" 'mkdir -p ~/.config/systemd/user ~/naomi/device'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 device/naomi-shell.service device/naomi-pulseaudio.service device/naomi-watch.service "$PHONE:.config/systemd/user/"
     rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new" device/ "$PHONE:naomi/device/"
-    if [ -n "${NAOMI_SUDO:-}" ]; then
-        printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh ~/naomi/device/install-system.sh ~/naomi/build'
-    else
-        ssh -t "$PHONE" 'sudo sh ~/naomi/device/install-system.sh ~/naomi/build'
-    fi
+    phone_root 'sh ./naomi/device/install-system.sh ./naomi/build'
     "${SSH[@]}" "$RT"' systemctl --user daemon-reload && systemctl --user enable naomi-shell naomi-pulseaudio naomi-watch && systemctl --user restart naomi-pulseaudio naomi-watch'
     ;;
 run)
@@ -161,9 +184,9 @@ log)
     ;;
 update-seed)
     # «Обновления» перед установкой сохраняют старые версии пакетов, чтобы было что вернуть. Пакеты, поставленные
-    # ещё при сборке образа, на телефоне не лежат — они есть в виртуалке nura (запас pmbootstrap). Нужен NAOMI_SUDO.
-    : "${NAOMI_SUDO:?нужен NAOMI_SUDO=пароль sudo на телефоне}"
-    need=$(printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" env NAOMI_UPDATE_QT='"${NAOMI_UPDATE_QT:-}"' /usr/local/lib/naomi/naomi-update missing')
+    # ещё при сборке образа, на телефоне не лежат — они есть в виртуалке nura (запас pmbootstrap).
+    if [ -z "${NAOMI_SUDO:-}" ]; then keychain exists || { echo "tools/phone keychain save" >&2; exit 1; }; fi
+    need=$(phone_root 'env NAOMI_UPDATE_QT='"${NAOMI_UPDATE_QT:-}"' /usr/local/lib/naomi/naomi-update missing')
     [ -n "$need" ] || { echo "всё нужное на телефоне уже есть"; exit 0; }
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     for nv in $need; do
@@ -173,7 +196,7 @@ update-seed)
     done
     "${SSH[@]}" 'rm -rf /tmp/naomi-seed; mkdir /tmp/naomi-seed'
     scp -q -o BatchMode=yes -o ConnectTimeout=8 "$tmp"/*.apk "$PHONE:/tmp/naomi-seed/"
-    printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" 'sudo -S -p "" sh -c "install -m 644 -o root -g root /tmp/naomi-seed/*.apk /var/cache/apk/ && rm -rf /tmp/naomi-seed"'
+    phone_root 'sh -c "install -m 644 -o root -g root /tmp/naomi-seed/*.apk /var/cache/apk/ && rm -rf /tmp/naomi-seed"'
     echo "довезено: $(echo "$need" | wc -w | tr -d ' ') пакетов"
     ;;
 ssh)

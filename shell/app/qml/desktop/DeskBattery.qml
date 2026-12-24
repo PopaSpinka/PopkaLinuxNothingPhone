@@ -6,6 +6,7 @@
 // время); на зарядке с закрытым окном и когда стол не смотрят — не спрашивается. История — naomid History: при открытии
 // окна, при смене «24 Ч · 7 ДН» и раз в минуту, пока открыто.
 import QtQuick
+import Naomi.Ui as Ui
 
 QtObject {
     id: b
@@ -57,9 +58,10 @@ QtObject {
     }
     function duration(h) {   // «6 ч 40 мин», «35 мин»; больше двух суток — «3 сут»
         if (h >= 48)
-            return Math.round(h / 24) + " сут"
+            return Math.round(h / 24) + Ui.Lang.t(" сут", " d")
         const m = roundMinutes(h)
-        return m < 60 ? m + " мин" : Math.floor(m / 60) + " ч" + (m % 60 ? " " + (m % 60 < 10 ? "0" : "") + m % 60 + " мин" : "")
+        const min = Ui.Lang.t(" мин", " min")
+        return m < 60 ? m + min : Math.floor(m / 60) + Ui.Lang.t(" ч", " h") + (m % 60 ? " " + (m % 60 < 10 ? "0" : "") + m % 60 + min : "")
     }
 
     function take(s) {
@@ -86,7 +88,11 @@ QtObject {
 
     property Timer poll: Timer {
         interval: b.open ? 1000 : 5000
-        running: b.live && (b.open || !b.plugged)
+        // Пока на столе движение (тащат окно), значок не спрашивает: ответ службы разбирается в потоке интерфейса
+        // 3–8 мс (разбор ответа, пересчёт прогноза, перевёрстка надписи) — раз в 5 с это поздний кадр (запись
+        // 14 декабря 2026, docs/DESKTOP.md). Сглаживание тока паузу терпит (шаг до 30 с). Открытое окно батареи
+        // спрашивает всегда: его цифры и есть то, на что смотрят.
+        running: b.live && (b.open || !b.plugged && !naomiStream.deskMoving)
         repeat: true
         triggeredOnStart: true
         onTriggered: naomiPhone.battery.call("Sample", [], s => b.take(s))

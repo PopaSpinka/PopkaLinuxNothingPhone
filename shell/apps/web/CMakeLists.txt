@@ -35,3 +35,7 @@ if(NAOMI_PRIVATE_QML)
     add_custom_command(TARGET naomi-web-qml POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${NAOMI_PRIVATE_QML} $<TARGET_FILE_DIR:naomi-web>/qml)
 endif()
+
+if(NAOMI_MAINLINE)
+    target_compile_definitions(naomi-web PRIVATE NAOMI_DESK_IRIS)
+endif()

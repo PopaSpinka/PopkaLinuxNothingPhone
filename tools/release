@@ -19,15 +19,24 @@ ALLOW = [
     'README.md', 'README.ru.md', 'LICENSE', 'THIRD-PARTY.md', 'CHANGELOG.md',
     'assets/fonts/*', 'assets/wallpapers/glyph-dots.png',
     'device/**', 'shell/**',
-    'tools/phone', 'tools/twin', 'tools/kernel', 'tools/libcamera', 'tools/webengine', 'tools/bootimg-swap-kernel.py', 'tools/release',
+    'tools/phone', 'tools/phone-root', 'tools/phone-keychain.c', 'tools/twin', 'tools/kernel', 'tools/libcamera', 'tools/webengine', 'tools/bootimg-swap-kernel.py', 'tools/release',
     'tools/enc-probe.c', 'tools/dec-probe.c',
-    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/DIAG.md', 'docs/GALLERY.md', 'docs/GLYPH.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
+    # замеры рабочего стола (docs/DESKTOP.md, docs/DIAG.md): рассчитаны на стенд автора, лежат как запись метода.
+    # desk-mouse, desk-drag, desk-late сюда не вписаны: управляют службами приёмника (выйдут с ним)
+    'tools/desk-dock', 'tools/desk-dock.py', 'tools/desk-frames.py', 'tools/desk-gpu.cpp', 'tools/desk-probe',
+    'tools/desk-webm.html', 'tools/iris-once',
+    'docs/BATTERY.md', 'docs/CAMERA.md', 'docs/DESKTOP.md', 'docs/DIAG.md', 'docs/GALLERY.md', 'docs/GLYPH.md', 'docs/HARDWARE.md', 'docs/INSTALL.md', 'docs/INSTALL.en.md', 'docs/KERNEL.md',
     'docs/LANG.md', 'docs/PORT.md', 'docs/SETTINGS.md', 'docs/SMOOTH.md', 'docs/STATUS.md', 'docs/SYSTEM.md',
     'docs/UPDATE.md', 'docs/RELEASE.md', 'docs/WEB.md', 'docs/WATCH.md', 'docs/screens/*',
 ]
 # Внутри разрешённого — что всё равно не идёт: своё только для телефона владельца (shell/apps/web/private;
-# программа собирается и без этой папки)
+# программа собирается и без этой папки).
+# Своя программа владельца не публикуется целиком (решение 8 декабря 2026, docs/RELEASE.md): её код лежит в той
+# же закрытой папке. Места, где остальной код о ней знает (кнопка на главном экране, запуск), обнесены метками —
+# строки от открывающей метки до закрывающей включительно в снимок не попадают (strip_private). Что в снимке всё же
+# напоминает о ней — находка проверки: слова и выражения — в .release-private (строки «re:…» — регулярные выражения).
 DENY = ['shell/apps/web/private/**']
+MARK_OPEN, MARK_CLOSE = '[private' + '>', '<private' + ']'
 SKIP_NAMES = {'.DS_Store'}
 UPSTREAM = 'device/webengine/aport/'   # рецепт Alpine как есть (docs/WEB.md): почты авторов правок — не наши
 # Публичный адрес автора в импортированных патчах spacewar-pmos.
@@ -47,7 +56,9 @@ GITIGNORE = '# образы прошивки и пакеты ядра — бол
 
 # Что считается находкой в тексте. Третье поле — совпадения, которые разрешены.
 RULES = [
-    ('адрес IPv4', r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', {'127.0.0.1', '0.0.0.0', '172.16.42.1'}),
+    ('адрес IPv4', r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', {'127.0.0.1', '0.0.0.0', '172.16.42.1',
+     # сеть по USB в postmarketOS и общие серверы для проверки интернета (naomid/cable.cpp) — не личные
+     '172.16.42.2', '172.16.0.0', '1.1.1.1', '8.8.8.8'}),
     ('адрес IPv6 устройства', r'\bfe80::[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4})+', set()),
     ('MAC-адрес', r'\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b', {'00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff'}),
     ('почта', r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}', set()),
@@ -85,10 +96,36 @@ def build():
             dst = os.path.join(OUT, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(os.path.join(ROOT, rel), dst)
+            strip_private(dst, rel)
             files.append(rel)
     with open(os.path.join(OUT, '.gitignore'), 'w') as f:
         f.write(GITIGNORE)
     return sorted(files)
+
+
+def strip_private(path, rel):
+    """Убрать из текстового файла снимка куски между метками (своё, что не публикуется)."""
+    if rel == 'tools/release':
+        return
+    raw = open(path, 'rb').read()
+    if MARK_OPEN.encode() not in raw:
+        return
+    out, hidden = [], False
+    for line in raw.decode('utf-8').split('\n'):
+        if MARK_OPEN in line:
+            if hidden:
+                sys.exit(f'{rel}: метка {MARK_OPEN} внутри уже открытой')
+            hidden = True
+        elif MARK_CLOSE in line:
+            if not hidden:
+                sys.exit(f'{rel}: метка {MARK_CLOSE} без открывающей')
+            hidden = False
+        elif not hidden:
+            out.append(line)
+    if hidden:
+        sys.exit(f'{rel}: метка {MARK_OPEN} не закрыта')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out))
 
 
 def private_words():
@@ -115,7 +152,15 @@ def image_meta(path, ext):
 
 
 def check(files):
-    words = private_words()
+    words, patterns = [], []
+    for w in private_words():
+        if w.startswith('re:'):                        # «re:выражение» или «re(.md,.qml):выражение» — только в таких файлах
+            patterns.append((w[3:], None))
+        elif w.startswith('re('):
+            only, pat = w[3:].split('):', 1)
+            patterns.append((pat, tuple(only.split(','))))
+        else:
+            words.append(w)
     found = []
     for rel in files + ['.gitignore']:
         path = os.path.join(OUT, rel)
@@ -144,6 +189,14 @@ def check(files):
             for w in words:
                 if w.lower() in low:
                     found.append((rel, n, 'запретное слово', w))
+            for pat, only in patterns:
+                if only and ext not in only:
+                    continue
+                for m in re.finditer(pat, line):
+                    found.append((rel, n, 'своё, что не публикуется', m.group(0)))
+            if MARK_OPEN in line or MARK_CLOSE in line:
+                if rel != 'tools/release':
+                    found.append((rel, n, 'метка своего куска осталась в снимке', line.strip()[:40]))
             for name, pat, ok in RULES:
                 for m in re.finditer(pat, line):
                     s = m.group(0)

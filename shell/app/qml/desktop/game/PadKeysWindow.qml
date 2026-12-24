@@ -7,6 +7,7 @@
 // стиков — «Стрелки» и «WASD» разом. «Как есть»: рисунок показывает, что кнопка делает сама (Денди, PS1), нажатая на
 // геймпаде — горит. Раскладку хранит и переводит оболочка (naomiPadKeys, pad_keys.h): правка — сразу и в идущей игре.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 import "pad.js" as Pad
 
@@ -43,7 +44,7 @@ DeskWindow {
         x: 22
         height: pw.barH
         verticalAlignment: Text.AlignVCenter
-        text: "КНОПКИ ГЕЙМПАДА"
+        text: Ui.Lang.t("КНОПКИ ГЕЙМПАДА", "GAMEPAD BUTTONS")
         font.family: DeskStyle.mono
         font.pixelSize: DeskStyle.caps
         font.weight: Font.Medium
@@ -132,6 +133,7 @@ DeskWindow {
         }
     }
     Flickable {
+        boundsBehavior: Flickable.StopAtBounds   // без штатного отскока Qt (правило владельца)
         id: scroller
         anchors.fill: parent
         clip: contentHeight > height
@@ -152,17 +154,17 @@ DeskWindow {
                     title: pw.game ? pw.game.name.toUpperCase() : ""
                     value: pw.game ? pw.game.label : ""
                     valueColor: DeskStyle.dim
-                    note: pw.running ? "ИДЁТ" : ""
+                    note: pw.running ? Ui.Lang.t("ИДЁТ", "RUNNING") : ""
                     noteColor: DeskStyle.teal
                 }
                 Row {
                     id: modes
                     anchors.right: parent.right
                     spacing: 6
-                    NButton { width: 116; height: 30; text: "Как есть"; tone: pw.keysMode ? "off" : "on"; onClicked: pw.save("native", pw.keys) }
-                    NButton { width: 132; height: 30; text: "Клавишами"; tone: pw.keysMode ? "on" : "off"; onClicked: pw.save("keys", pw.keys) }
+                    NButton { width: 116; height: 30; text: Ui.Lang.t("Как есть", "As is"); tone: pw.keysMode ? "off" : "on"; onClicked: pw.save("native", pw.keys) }
+                    NButton { width: 132; height: 30; text: Ui.Lang.t("Клавишами", "Keys"); tone: pw.keysMode ? "on" : "off"; onClicked: pw.save("keys", pw.keys) }
                     NButton {
-                        width: 116; height: 30; text: "Сбросить"
+                        width: 116; height: 30; text: Ui.Lang.t("Сбросить", "Reset")
                         disabled: !pw.keysMode || !Object.keys(pw.keys).length
                         onClicked: pw.save("keys", {})
                     }
@@ -172,8 +174,8 @@ DeskWindow {
                 visible: pw.keysMode
                 width: col.width
                 textFormat: Text.StyledText
-                text: "выбери кнопку — на рисунке или нажми её на геймпаде, потом клавишу — здесь или на клавиатуре"
-                      + (pw.running ? " · <font color=\"" + DeskStyle.teal + "\">игра идёт: правка работает сразу</font>" : "")
+                text: Ui.Lang.t("выбери кнопку — на рисунке или нажми её на геймпаде, потом клавишу — здесь или на клавиатуре", "pick a button — in the picture or press it on the gamepad, then a key — here or on the keyboard")
+                      + (pw.running ? " · <font color=\"" + DeskStyle.teal + "\">" + Ui.Lang.t("игра идёт: правка работает сразу", "the game is running: changes apply at once") + "</font>" : "")
             }
             Item {   // геймпад с выносками — во всю ширину окна
                 width: col.width
@@ -201,7 +203,7 @@ DeskWindow {
                 Rectangle { width: 3; height: parent.height; color: DeskStyle.teal }
                 Text {
                     x: 16; y: 14
-                    text: "КАК ЕСТЬ"
+                    text: Ui.Lang.t("КАК ЕСТЬ", "AS IS")
                     font.family: DeskStyle.mono
                     font.pixelSize: 12
                     font.letterSpacing: 12 * 0.12
@@ -215,8 +217,9 @@ DeskWindow {
                     lineHeight: 1.3
                     color: DeskStyle.muted
                     text: !pw.game ? ""
-                        : pw.game.system === "win" ? "игра Windows видит геймпад сама, только если умеет (XInput). Не умеет — «Клавишами»: кнопка геймпада жмёт клавишу"
-                        : "геймпад у " + (pw.game.system === "nes" ? "Денди" : "PS1") + " свой и уже работает: на рисунке — что делает каждая кнопка, нажатая на геймпаде загорается. «Клавишами» — назначить свои клавиши"
+                        : pw.game.system === "win" ? Ui.Lang.t("игра Windows видит геймпад сама, только если умеет (XInput). Не умеет — «Клавишами»: кнопка геймпада жмёт клавишу", "a Windows game sees the gamepad by itself only if it knows how (XInput). If not — “Keys”: a gamepad button presses a key")
+                        : Ui.Lang.t("геймпад у ", "the gamepad of the ") + (pw.game.system === "nes" ? Ui.Lang.t("Денди", "NES") : "PS1")
+                          + Ui.Lang.t(" свой и уже работает: на рисунке — что делает каждая кнопка, нажатая на геймпаде загорается. «Клавишами» — назначить свои клавиши", " is native and already works: the picture shows what each button does, and a button pressed on the gamepad lights up. “Keys” — assign your own keys")
                 }
             }
 
@@ -234,7 +237,7 @@ DeskWindow {
                         spacing: 12
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: Pad.fullName(pw.sel).toUpperCase()
+                            text: Pad.fullName(pw.sel, Ui.Lang.en).toUpperCase()
                             font.family: DeskStyle.mono
                             font.pixelSize: DeskStyle.caps
                             font.weight: Font.Medium
@@ -250,7 +253,7 @@ DeskWindow {
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: pw.keys[pw.sel] ? Pad.kname(pw.keys[pw.sel]) : "нет клавиши"
+                            text: pw.keys[pw.sel] ? Pad.kname(pw.keys[pw.sel]) : Ui.Lang.t("нет клавиши", "no key")
                             font.family: DeskStyle.mono
                             font.pixelSize: DeskStyle.caps
                             font.weight: pw.keys[pw.sel] ? Font.DemiBold : Font.Normal
@@ -268,11 +271,11 @@ DeskWindow {
                         id: none
                         anchors.right: done.left
                         anchors.rightMargin: 6
-                        width: 150; height: 30; text: "Нет клавиши"
+                        width: 150; height: 30; text: Ui.Lang.t("Нет клавиши", "No key")
                         disabled: !pw.keys[pw.sel]
                         onClicked: pw.assign("")
                     }
-                    NButton { id: done; anchors.right: parent.right; width: 110; height: 30; text: "Готово"; onClicked: pw.sel = "" }
+                    NButton { id: done; anchors.right: parent.right; width: 110; height: 30; text: Ui.Lang.t("Готово", "Done"); onClicked: pw.sel = "" }
                 }
                 Item {   // направления стика или крестовины; у стиков — наборы
                     visible: !!Pad.GROUPS[pw.selGroup]
@@ -288,7 +291,7 @@ DeskWindow {
                                 height: 30
                                 fontSize: 12
                                 tone: pw.sel === modelData ? "on" : "off"
-                                text: Pad.CTL[modelData].n + "  " + (Pad.kshort(pw.keys[modelData]) || "·")
+                                text: Pad.tr(Pad.CTL[modelData].n, Ui.Lang.en) + "  " + (Pad.kshort(pw.keys[modelData], Ui.Lang.en) || "·")
                                 onClicked: pw.sel = modelData
                             }
                         }
@@ -297,7 +300,7 @@ DeskWindow {
                         visible: pw.selGroup !== "dp"
                         anchors.right: parent.right
                         spacing: 6
-                        NButton { width: 104; height: 30; fontSize: 12; text: "Стрелки"; onClicked: pw.preset(pw.selGroup, false) }
+                        NButton { width: 104; height: 30; fontSize: 12; text: Ui.Lang.t("Стрелки", "Arrows"); onClicked: pw.preset(pw.selGroup, false) }
                         NButton { width: 80; height: 30; fontSize: 12; text: "WASD"; onClicked: pw.preset(pw.selGroup, true) }
                     }
                 }

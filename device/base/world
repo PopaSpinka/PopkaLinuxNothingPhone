@@ -30,6 +30,7 @@ networkmanager-wifi
 networkmanager-wwan
 networkmanager-bluetooth
 wpa_supplicant
+iw
 wireless-regdb
 bluez
 modemmanager

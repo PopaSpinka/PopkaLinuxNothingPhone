@@ -360,6 +360,7 @@ static int runPhone(QGuiApplication &app)
     return app.exec();
 }
 
+
 int main(int argc, char **argv)
 {
     // телефон: оболочка телефона запускает без метки стола (NAOMI_DESK_APP ставит только стол, app_launcher).
@@ -401,11 +402,6 @@ int main(int argc, char **argv)
             qputenv("QTWEBENGINE_MIPS", "gpu");
         if (qEnvironmentVariableIsEmpty("QTWEBENGINE_TOUCH_MONOTONIC"))
             qputenv("QTWEBENGINE_TOUCH_MONOTONIC", "1");
-        // Режим разработчика (docs/DIAG.md): порт отладки движка — только пока есть метка в памяти; ставит и
-        // стирает её tools/phone webtrace. Порт слушает один телефон (127.0.0.1); после перезагрузки метки нет
-        if (QFile::exists(QString::fromLocal8Bit(qgetenv("XDG_RUNTIME_DIR") + "/naomi-webdebug"))
-            && qEnvironmentVariableIsEmpty("QTWEBENGINE_REMOTE_DEBUGGING"))
-            qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "127.0.0.1:9222");
         const bool ru = shellLang() == QLatin1String("ru");
         QLocale::setDefault(QLocale(ru ? QStringLiteral("ru_RU") : QStringLiteral("en_US")));
         // Видеоблок телефона (docs/WEB.md, «Аппаратное видео в движке»): видео раскодирует он, а не процессор —
@@ -424,12 +420,22 @@ int main(int argc, char **argv)
                                                              "preferredColorScheme=0 --lang=")
                                                       + (ru ? "ru" : "en-US"));
     }
+#ifdef NAOMI_DESK_IRIS
+    if (!phone && hwVideoOn() && qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS"))
+        qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--enable-features=AcceleratedVideoDecoder,AcceleratedVideoEncoder");
+#endif
+    // Режим разработчика (docs/DIAG.md): порт отладки движка — только пока есть метка в памяти; ставит и
+    // стирает её tools/phone webtrace. Порт слушает один телефон (127.0.0.1); после перезагрузки метки нет
+    if (QFile::exists(QString::fromLocal8Bit(qgetenv("XDG_RUNTIME_DIR") + "/naomi-webdebug"))
+        && qEnvironmentVariableIsEmpty("QTWEBENGINE_REMOTE_DEBUGGING"))
+        qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "127.0.0.1:9222");
     // до QGuiApplication: общий контекст GL движку и окну
     QtWebEngineQuick::initialize();
     // Qt в Ubuntu собран под настольный OpenGL, а GPU телефона (Android EGL) умеет только OpenGL ES.
     // Формат — после initialize(): она ставит свой, и без ES окно не создаёт поверхность EGL.
     // На телефоне (Nura, Mesa) — формат по умолчанию: с OpenGL ES 3.0 силой Qt не создавал контекст и браузер падал
     // («QRhiGles2: Failed to create context», 2 декабря 2026)
+#ifndef NAOMI_DESK_IRIS
     if (!phone) {
         QSurfaceFormat format = QSurfaceFormat::defaultFormat();
         format.setRenderableType(QSurfaceFormat::OpenGLES);
@@ -437,6 +443,7 @@ int main(int argc, char **argv)
         QSurfaceFormat::setDefaultFormat(format);
     }
 
+#endif
     QGuiApplication app(argc, argv);
     QGuiApplication::setFont(QFont(QStringLiteral("Google Sans")));
     const QStringList args = app.arguments();
@@ -474,6 +481,11 @@ int main(int argc, char **argv)
     ctx->setContextProperty("webNewtab", QUrl::fromLocalFile(app.applicationDirPath() + "/newtab/newtab.html"));
     ctx->setContextProperty("webScripts", QUrl::fromLocalFile(app.applicationDirPath() + "/scripts").toString());
     ctx->setContextProperty("webStore", &store);
+#ifdef NAOMI_DESK_IRIS
+    ctx->setContextProperty("deskHwVideo", hwVideoOn());
+#else
+    ctx->setContextProperty("deskHwVideo", false);
+#endif
     ctx->setContextProperty("webBridge", &bridge);
     ctx->setContextProperty("webFilter", &filter);
     QObject::connect(&engine, &QQmlEngine::quit, &app, &QGuiApplication::quit);

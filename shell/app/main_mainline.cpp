@@ -1,7 +1,25 @@
-// Оболочка под mainline Linux (Nothing Phone 1, Nura): та же оболочка телефона, что в main.cpp, без частей,
-// завязанных на Android: рабочий стол с трансляцией, Android-приложения, «Просмотр», «Файлы», «Терминал», игры.
-// Экран — штатный eglfs_kms из Qt (KMS + Mesa), не свой eglfs_naomi. Что и когда возвращается — docs/PORT.md.
-// main.cpp оставлен как образец полной сборки: под mainline он не собирается.
+#include <QQuickImageProvider>
+// Оболочка Nura на eglfs_kms с отдельной сценой рабочего стола.
+#include "android_move.h"
+#include "android_surface.h"
+#include "web_surface.h"
+#include "force_quit.h"
+#include "desk_probe.h"
+#include "desk_shot.h"
+#include "desktop_screen.h"
+#include "game_library.h"
+#include "pad_keys.h"
+#include "sound_equalizer.h"
+#include "system_monitor.h"
+#include "files_model.h"
+#include "files_service.h"
+#include "preview_service.h"
+#include "preview_video.h"
+#include "video_plane.h"
+#include "stream_service.h"
+#include "term_link.h"
+#include "term_view.h"
+#include "web_link.h"
 #include "app_launcher.h"
 #include "beat_gate.h"
 #include "camera_device.h"
@@ -18,6 +36,7 @@
 #include "project_file.h"
 #include "wallpaper_store.h"
 #include "motion_hold.h"
+#include "gc_gate.h"
 #include "shell_compositor.h"
 #include "thread_boost.h"
 #include "web_settings.h"
@@ -80,7 +99,7 @@ int main(int argc, char **argv)
         QtWebEngineQuick::initialize();
     }
 #endif
-    QGuiApplication app(argc, argv);
+    ProbedApp app(argc, argv);   // долгие события потока интерфейса — в трассу стола (desk_probe.h)
     app.setApplicationName("naomi-shell");
     pinCodeStart();
     QGuiApplication::setFont(QFont(QStringLiteral("Google Sans")));
@@ -108,28 +127,60 @@ int main(int argc, char **argv)
     WebSettings web;
     qmlRegisterType<CameraView>("Naomi.Shell", 1, 0, "CameraView");
     qmlRegisterType<VideoView>("Naomi.Shell", 1, 0, "VideoView");
-    StreamStub stream;
+    StreamService stream;
+    FilesService files;
+    PreviewService preview;
+    WebLink deskWeb;
+    TermLink term;
+    GameLibrary games;
+    PadKeys padKeys(&games);
+    ForceQuit force(&apps, &term);
+    qmlRegisterType<FilesModel>("Naomi.Files", 1, 0, "FilesModel");
+    qmlRegisterType<VideoPlane>("Naomi.Preview", 1, 0, "VideoPlane");
+    qmlRegisterUncreatableType<PreviewVideo>("Naomi.Preview", 1, 0, "PreviewVideo", QStringLiteral("naomiPreview.video"));
+    qmlRegisterType<SoundEqualizer>("Naomi.Desk", 1, 0, "SoundEqualizer");   // эквалайзер окна звука стола
+    qmlRegisterType<MonitorGraph>("Naomi.Desk", 1, 0, "MonitorGraph");       // график монитора системы
+    qmlRegisterType<AndroidMove>("Naomi.Desk", 1, 0, "AndroidMove");         // окно Android тащит стол
+    qmlRegisterType<AndroidSurface>("Naomi.Desk", 1, 0, "AndroidSurface");   // поверхность окна Android
+    qmlRegisterType<WebSurface>("Naomi.Desk", 1, 0, "WebSurface");           // страница браузера по контуру окна
+    qmlRegisterType<TermView>("Naomi.Desk", 1, 0, "TermView");               // текст вкладки «Терминала»
     qmlRegisterType<ShellCompositor>("Naomi.Shell", 1, 0, "ShellCompositor");
     std::unique_ptr<DevTrace> trace(qEnvironmentVariableIsSet("NAOMI_TRACE") ? new DevTrace : nullptr);
     auto onScreen = [&] {
         stats.setActive(power.displayOn());
-        phone.setActive(power.displayOn(), power.dozing());
+        phone.setActive(power.displayOn() || stream.connected(), power.dozing());
+        power.setDesk(stream.desktop());
     };
     // «Экран плавно» (naomid Perf, docs/SMOOTH.md): пока экран горит — пол частот ядер и видеочипа, иначе кадр не
     // успевает к обновлению панели 120 Гц. naomid перезапустился (у нового режима нет) — просим заново
-    auto holdSmooth = [&power] {
+    // И пока стол движется (идут такты монитора, и ещё 3 с): без пола частоты ядер гуляют, кадр стола идёт то за
+    // 16, то за 19 мс, и приёмник не может поставить такт — кадры попадают то в одно обновление монитора, то в
+    // соседнее (14 декабря 2026, docs/DESKTOP.md, «Ровные 75 кадров»). В покое стола пола нет
+    auto holdSmooth = [&power, &stream] {
         QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.naomi.Phone"),
                                                         QStringLiteral("/org/naomi/Phone/Perf"),
                                                         QStringLiteral("org.naomi.Phone.Perf"),
                                                         QStringLiteral("HoldSmooth"));
-        m << power.displayOn();
+        m << (power.displayOn() || stream.deskMoving());
         QDBusConnection::systemBus().asyncCall(m);
     };
     static QDBusServiceWatcher phoneBack(QStringLiteral("org.naomi.Phone"), QDBusConnection::systemBus(),
                                          QDBusServiceWatcher::WatchForRegistration);
     QObject::connect(&phoneBack, &QDBusServiceWatcher::serviceRegistered, &app, holdSmooth);
     QObject::connect(&power, &Power::displayOnChanged, &app, holdSmooth);
+    QObject::connect(&stream, &StreamService::deskMovingChanged, &app, holdSmooth);
+    // стол начали смотреть — потоки кадра стола уже есть: им место в очереди, как главному (thread_boost.h)
+    const auto deskThreads = [&stream] {
+        static bool was = false;
+        if (stream.desktop() && !was)
+            QTimer::singleShot(2000, &stream, boostDeskThreads);
+        was = stream.desktop();
+    };
+    QObject::connect(&stream, &StreamService::changed, &app, deskThreads);
+    // стол мог начаться раньше, чем мы подписались (служба трансляции поднимается первой)
+    QTimer::singleShot(3000, &app, deskThreads);
     holdSmooth();
+    QObject::connect(&stream, &StreamService::changed, &app, onScreen);
     QObject::connect(&power, &Power::displayOnChanged, &app, onScreen);
     QObject::connect(&power, &Power::dozingChanged, &app, onScreen);
 
@@ -149,6 +200,14 @@ int main(int argc, char **argv)
     ctx->setContextProperty("naomiGallery", &gallery);
     ctx->setContextProperty("naomiCamera", &camera);
     ctx->setContextProperty("naomiWeb", &web);
+    ctx->setContextProperty("deskWeb", &deskWeb);
+    ctx->setContextProperty("naomiFiles", &files);
+    ctx->setContextProperty("naomiPreview", &preview);
+    ctx->setContextProperty("naomiGames", &games);
+    ctx->setContextProperty("naomiPadKeys", &padKeys);
+    ctx->setContextProperty("naomiTerm", &term);
+    ctx->setContextProperty("naomiForce", &force);
+    QObject::connect(&stream, &StreamService::viewerWallpaper, &files, &FilesService::setWallpaper);
     engine.addImageProvider(QStringLiteral("gallery"), GalleryStore::thumbProvider());   // плитки галереи
     ctx->setContextProperty("naomiKeyboard", KeyboardContext::instance());
     ctx->setContextProperty("naomiSpell", &spell);
@@ -188,10 +247,36 @@ int main(int argc, char **argv)
     }
 
     power.attach(window);
+    force.setCompositor(compositor);
+    SystemMonitor monitor;   // монитор системы — окно под индикатором подключения; живёт дольше сцены стола
+    DesktopScreen desktop(&engine, app.applicationDirPath() + "/qml/desktop/Desktop.qml", QSize(1600, 900), 1.6);
+    ctx->setContextProperty("naomiDesk", &desktop);   // масштаб стола — программам стола (Desktop.qml)
+    monitor.setDesk(&desktop);
+    ctx->setContextProperty("naomiMonitor", &monitor);
+    // скриншоты стола (Shift+Alt+3 и 4, docs/DESKTOP.md, «Скриншоты»): миниатюра — image://deskshot/N
+    auto *shot = new DeskShot(&desktop, &app);   // живёт дольше сцены стола (её корень удаляет ~DesktopScreen)
+    engine.addImageProvider(QStringLiteral("deskshot"), shot->imageProvider());
+    ctx->setContextProperty("naomiShot", shot);
+    new DeskProbe(&desktop, &deskWeb, &app);   // зонд стола для замеров по SSH (desk_probe.h): трасса кадров, выборки стека
+    desktop.setPhoneWindow(window);
+    if (compositor)
+        desktop.setCompositor(compositor);
+    stream.attachDesktop(&desktop);
+    stream.attach(window);
+    QObject::connect(&stream, &StreamService::activity, &power, &Power::activity);
+    auto syncDeskViewer = [&] {
+        deskWeb.setDesk(stream.enabled(), stream.connected());
+        apps.setDeskBoost(stream.connected() && stream.desktop());
+    };
+    QObject::connect(&stream, &StreamService::changed, &deskWeb, syncDeskViewer);
+    QObject::connect(&deskWeb, &WebLink::freezeDesk, &apps, &AppLauncher::freezeDesk);
+    syncDeskViewer();
     stats.watch(compositor);
     MotionHold motion;
     if (!qEnvironmentVariableIsSet("NAOMI_NO_MOTION_HOLD"))
         motion.attach(window);   // ядра не засыпают, пока идут кадры (motion_hold.h)
+    GcGate gcGate(&engine);   // уборка памяти JS — не во время движения (gc_gate.h)
+    gcGate.attach(window);
     BeatGate beat;
     if (!qEnvironmentVariableIsSet("NAOMI_NO_BEAT"))
         beat.attach(window, compositor);   // кадр оболочки — по такту экрана, поток интерфейса не ждёт (beat_gate.h)

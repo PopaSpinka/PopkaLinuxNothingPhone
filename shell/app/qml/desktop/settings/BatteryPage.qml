@@ -5,6 +5,7 @@
 // выключение на 3 %. Ведёт naomid (объект Charge, docs/NAOMID.md «Заряд»); ток, напряжение и температура — Sample()
 // батареи раз в 2 с, пока раздел виден.
 import QtQuick
+import Naomi.Ui as Ui
 import QtQuick.Shapes
 import ".."
 
@@ -18,11 +19,12 @@ Item {
     readonly property real tempC: known ? sample.batteryC : 0
     readonly property bool plugged: ch.state !== "battery"
     readonly property var modes: [
-        { id: "daily", name: "Каждый день", up: 80, lo: 75, s: "с собой" },
-        { id: "dock", name: "Только док", up: 55, lo: 45, s: "всегда на доке" },
-        { id: "custom", name: "Своё", up: ch.upper, lo: ch.lower, s: "сами" },
-        { id: "off", name: "Без предела", up: 100, lo: 97, s: "как было" }]
+        { id: "daily", name: Ui.Lang.t("Каждый день", "Daily"), up: 80, lo: 75, s: Ui.Lang.t("с собой", "on the go") },
+        { id: "dock", name: Ui.Lang.t("Только док", "Dock only"), up: 55, lo: 45, s: Ui.Lang.t("всегда на доке", "always docked") },
+        { id: "custom", name: Ui.Lang.t("Своё", "Custom"), up: ch.upper, lo: ch.lower, s: Ui.Lang.t("сами", "your own") },
+        { id: "off", name: Ui.Lang.t("Без предела", "No limit"), up: 100, lo: 97, s: Ui.Lang.t("как было", "as before") }]
     readonly property var mode: modes.find(m => m.id === ch.mode) || modes[0]
+    readonly property string pct: Ui.Lang.t(" %", "%")   // «80 %» / «80%»
     implicitHeight: col.height
 
     Timer {
@@ -33,7 +35,7 @@ Item {
         onTriggered: naomiPhone.battery.call("Sample", [], s => page.sample = s)
     }
 
-    function comma(v, d) { return v.toFixed(d).replace(".", ",") }
+    function comma(v, d) { return Ui.Lang.num(v, d) }
     // напряжение покоя при заряде (батарея на 4,45 В): 100 % — замер, остальное — оценка (как у naomid, charge.cpp)
     function volts(p) {
         const t = [[0, 3.35], [10, 3.70], [20, 3.73], [30, 3.78], [40, 3.82], [50, 3.87], [60, 3.95], [70, 4.03],
@@ -41,38 +43,46 @@ Item {
         for (let i = 1; i < t.length; ++i)
             if (p <= t[i][0])
                 return comma(t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (p - t[i - 1][0]) / 10, 2)
-        return "4,41"
+        return comma(4.41, 2)
     }
-    readonly property var months: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
-                                   "сентября", "октября", "ноября", "декабря"]
-    function day(t) { const d = new Date(t * 1000); return d.getDate() + " " + months[d.getMonth()] }
-    function band(m) { return m.up >= 100 ? "до 100 %" : m.lo + "–" + m.up + " %" }
+    function day(t) { return Ui.Lang.day(t) }
+    function band(m) { return m.up >= 100 ? Ui.Lang.t("до 100 %", "to 100%") : m.lo + "–" + m.up + pct }
 
     // что сейчас: слово (светлым) и пояснение
     readonly property var now: {
         const m = mode.name.toLowerCase()
         switch (ch.state) {
-        case "charging": return ["заряжается до " + ch.stop + " %", "дойдёт — заряд встанет, а телефон так и будет питаться от кабеля"]
-        case "holding": return ["держит " + level + " %", level >= 100 ? "полная: дозаряд с 97 % — на кабеле батарея стоит на 4,41 В"
-                                                                       : "батарея отдыхает: телефон питается от кабеля"]
-        case "short": return ["кабель не тянет", "на кабеле, а заряд уходит: телефон тратит больше, чем даёт кабель"]
-        case "draining": return ["спускается к " + ch.stop + " %", ch.warm
-            ? "полчаса теплее 35 °C — верх снижен до 60 %; питание от кабеля отключено, пока батарея не спустится"
-            : "питание от кабеля отключено, пока батарея не дойдёт до верха: так быстрее уходит с высокого напряжения"]
-        case "hot": return ["пауза: жарко", "батарея " + comma(tempC, 1) + " °C — заряд продолжится, когда остынет до 37 °C"]
-        case "full": return ["до 100 % один раз", "отключите кабель — и снова «" + m + "»; на 100 % — не дольше 3 ч"]
-        case "calibrating": return ["калибровка", ch.stop <= 15 ? "спускается до 15 %, потом одним заходом до 100 % — чтобы проценты не врали"
-                                                                : "одним заходом до 100 %, полчаса — и назад к режиму"]
-        case "learning": return ["новая батарея", "первый заряд до 100 % — датчик учит её ёмкость"]
-        default: return ["от батареи", "на кабеле — " + (level < mode.up ? "заряд до " + mode.up + " %" : "не раньше " + mode.lo + " %")]
+        case "charging": return [Ui.Lang.t("заряжается до ", "charging to ") + ch.stop + pct,
+                                 Ui.Lang.t("дойдёт — заряд встанет, а телефон так и будет питаться от кабеля", "once there, charging stops and the phone keeps running off the cable")]
+        case "holding": return [Ui.Lang.t("держит ", "holding ") + level + pct,
+                                level >= 100 ? Ui.Lang.t("полная: дозаряд с 97 % — на кабеле батарея стоит на 4,41 В", "full: tops up from 97% — on cable the battery sits at 4.41 V")
+                                             : Ui.Lang.t("батарея отдыхает: телефон питается от кабеля", "battery resting: the phone runs off the cable")]
+        case "short": return [Ui.Lang.t("кабель не тянет", "cable is too weak"),
+                              Ui.Lang.t("на кабеле, а заряд уходит: телефон тратит больше, чем даёт кабель", "on cable, yet draining: the phone uses more than the cable gives")]
+        case "draining": return [Ui.Lang.t("спускается к ", "draining to ") + ch.stop + pct, ch.warm
+            ? Ui.Lang.t("полчаса теплее 35 °C — верх снижен до 60 %; питание от кабеля отключено, пока батарея не спустится", "half an hour above 35 °C — top lowered to 60%; cable power is cut until the battery drains down")
+            : Ui.Lang.t("питание от кабеля отключено, пока батарея не дойдёт до верха: так быстрее уходит с высокого напряжения", "cable power is cut until the battery drains to the top limit: it leaves high voltage sooner")]
+        case "hot": return [Ui.Lang.t("пауза: жарко", "paused: hot"), Ui.Lang.t("батарея ", "battery ") + comma(tempC, 1)
+                            + Ui.Lang.t(" °C — заряд продолжится, когда остынет до 37 °C", " °C — charging resumes once it cools to 37 °C")]
+        case "full": return [Ui.Lang.t("до 100 % один раз", "to 100% once"), Ui.Lang.t("отключите кабель — и снова «", "unplug the cable — and back to “") + m
+                             + Ui.Lang.t("»; на 100 % — не дольше 3 ч", "”; at 100% — no longer than 3 h")]
+        case "calibrating": return [Ui.Lang.t("калибровка", "calibration"), ch.stop <= 15
+            ? Ui.Lang.t("спускается до 15 %, потом одним заходом до 100 % — чтобы проценты не врали", "draining to 15%, then to 100% in one go — so the percent stays honest")
+            : Ui.Lang.t("одним заходом до 100 %, полчаса — и назад к режиму", "to 100% in one go, half an hour — then back to the mode")]
+        case "learning": return [Ui.Lang.t("новая батарея", "new battery"), Ui.Lang.t("первый заряд до 100 % — датчик учит её ёмкость", "first charge to 100% — the gauge learns its capacity")]
+        default: return [Ui.Lang.t("от батареи", "on battery"), Ui.Lang.t("на кабеле — ", "on cable — ")
+                         + (level < mode.up ? Ui.Lang.t("заряд до ", "charge to ") + mode.up + pct : Ui.Lang.t("не раньше ", "no charging until ") + mode.lo + pct)]
         }
     }
     readonly property string modeNote: {
         switch (ch.mode) {
-        case "dock": return "держит 45–55 % (≈ " + volts(45) + "–" + volts(55) + " В) — ниже ступеньки старения около 60 %: телефон питается от кабеля, батарея отдыхает"
-        case "custom": return "заряжать до " + ch.upper + " % (≈ " + volts(ch.upper) + " В), снова — ниже " + ch.lower + " %"
-        case "off": return "до 100 % (≈ 4,41 В) и дозаряд с 97 % — как было; на доке так батарея стареет быстрее всего"
-        default: return "до 80 % (≈ " + volts(80) + " В) — на день хватает; на кабеле снова заряжается ниже 75 %. Перед дорогой — «до 100 % один раз»"
+        case "dock": return Ui.Lang.t("держит 45–55 % (≈ ", "holds 45–55% (≈ ") + volts(45) + "–" + volts(55)
+                            + Ui.Lang.t(" В) — ниже ступеньки старения около 60 %: телефон питается от кабеля, батарея отдыхает", " V) — below the aging step near 60%: the phone runs off the cable, the battery rests")
+        case "custom": return Ui.Lang.t("заряжать до ", "charge to ") + ch.upper + pct + " (≈ " + volts(ch.upper)
+                              + Ui.Lang.t(" В), снова — ниже ", " V), again — below ") + ch.lower + pct
+        case "off": return Ui.Lang.t("до 100 % (≈ 4,41 В) и дозаряд с 97 % — как было; на доке так батарея стареет быстрее всего", "to 100% (≈ 4.41 V) with top-ups from 97% — as before; on the dock this ages the battery fastest")
+        default: return Ui.Lang.t("до 80 % (≈ ", "to 80% (≈ ") + volts(80)
+                        + Ui.Lang.t(" В) — на день хватает; на кабеле снова заряжается ниже 75 %. Перед дорогой — «до 100 % один раз»", " V) — enough for a day; on cable it charges again below 75%. Before a trip — “to 100% once”")
         }
     }
 
@@ -150,7 +160,7 @@ Item {
         Column {
             width: col.width
             spacing: 16
-            Head { width: col.width; num: "01"; title: "БАТАРЕЯ"; info: page.now[0] + " · " + page.mode.name.toLowerCase() }
+            Head { width: col.width; num: "01"; title: Ui.Lang.t("БАТАРЕЯ", "BATTERY"); info: page.now[0] + " · " + page.mode.name.toLowerCase() }
             Row {
                 spacing: 26
                 Item {   // два столбика: заряд и тепло
@@ -175,7 +185,7 @@ Item {
                             }
                         }
                         Big { anchors.horizontalCenter: parent.horizontalCenter; y: 230; value: page.level; unit: "%" }
-                        Label { anchors.horizontalCenter: parent.horizontalCenter; y: 270; text: "ЗАРЯД" }
+                        Label { anchors.horizontalCenter: parent.horizontalCenter; y: 270; text: Ui.Lang.t("ЗАРЯД", "CHARGE") }
                     }
                     Item {
                         x: 125
@@ -211,7 +221,7 @@ Item {
                             unit: "°C"
                             tone: page.tempC >= 40 ? DeskStyle.bad : DeskStyle.text
                         }
-                        Label { anchors.horizontalCenter: temp.horizontalCenter; y: 270; text: "БАТАРЕЯ" }
+                        Label { anchors.horizontalCenter: temp.horizontalCenter; y: 270; text: Ui.Lang.t("БАТАРЕЯ", "BATTERY") }
                     }
                 }
                 Column {
@@ -226,7 +236,7 @@ Item {
                     Meta {
                         width: rcol.width
                         color: DeskStyle.dim
-                        text: "тепло: 35 °C полчаса — верх 60 % · 40 °C — пауза заряда · 42–55 °C — ядро само убавляет ток, выше 55 °C — стоп"
+                        text: Ui.Lang.t("тепло: 35 °C полчаса — верх 60 % · 40 °C — пауза заряда · 42–55 °C — ядро само убавляет ток, выше 55 °C — стоп", "heat: 35 °C for half an hour — top 60% · 40 °C — charging pauses · 42–55 °C — the kernel lowers the current itself, above 55 °C — stop")
                     }
                     Grid {
                         columns: 2
@@ -283,7 +293,7 @@ Item {
                         visible: page.ch.mode === "custom"
                         width: rcol.width
                         Repeater {
-                            model: [["Заряжать до", "upper"], ["Снова ниже", "lower"]]
+                            model: [[Ui.Lang.t("Заряжать до", "Charge to"), "upper"], [Ui.Lang.t("Снова ниже", "Resume below"), "lower"]]
                             delegate: Item {
                                 required property var modelData
                                 required property int index
@@ -308,7 +318,7 @@ Item {
                     Seg {
                         width: rcol.width
                         tone: page.ch.fullOnce ? "goOn" : "go"
-                        text: page.ch.fullOnce ? "До 100 % · отменить" : "До 100 % один раз"
+                        text: page.ch.fullOnce ? Ui.Lang.t("До 100 % · отменить", "To 100% · cancel") : Ui.Lang.t("До 100 % один раз", "To 100% once")
                         onClicked: page.ch.call("ChargeFull", [!page.ch.fullOnce])
                     }
                     Meta { width: rcol.width; text: page.modeNote }
@@ -320,15 +330,15 @@ Item {
         Column {
             width: col.width
             spacing: 6
-            Head { width: col.width; num: "02"; title: "ЗАЩИТА" }
+            Head { width: col.width; num: "02"; title: Ui.Lang.t("ЗАЩИТА", "PROTECTION") }
             Repeater {
                 model: [
-                    ["heat", "Жара", "на кабеле теплее 35 °C полчаса — верх 60 %; теплее 40 °C — заряд на паузе, пока не остынет до 37 °C"],
-                    ["defender", "Защита ядра Google", "запасная, когда предела нет («Без предела», «до 100 % один раз»): 6 ч на кабеле в тепле — спустить до 80 %. С завода стоит «вхолостую», даже в Android"],
-                    ["calibrate", "Калибровка процентов", "раз в месяц, в прохладе: от 15 % одним заходом до 100 %, полчаса — и назад к режиму"
-                        + (page.ch.nextCalibration > 0 ? " · следующая — " + page.day(page.ch.nextCalibration) : "")
-                        + (page.ch.lastFull > 0 ? " · последний 100 %: " + page.day(page.ch.lastFull) : "")],
-                    ["lowoff", "Выключить на 3 %", "без кабеля на 3 % — аккуратно выключить телефон: лежать в нуле батарее вредно"]]
+                    ["heat", Ui.Lang.t("Жара", "Heat"), Ui.Lang.t("на кабеле теплее 35 °C полчаса — верх 60 %; теплее 40 °C — заряд на паузе, пока не остынет до 37 °C", "on cable above 35 °C for half an hour — top 60%; above 40 °C — charging pauses until it cools to 37 °C")],
+                    ["defender", Ui.Lang.t("Защита ядра Google", "Google kernel defender"), Ui.Lang.t("запасная, когда предела нет («Без предела», «до 100 % один раз»): 6 ч на кабеле в тепле — спустить до 80 %. С завода стоит «вхолостую», даже в Android", "a backup for when there is no limit (“No limit”, “to 100% once”): 6 h on cable in the warmth — drain to 80%. From the factory it is set to “dry run”, even on Android")],
+                    ["calibrate", Ui.Lang.t("Калибровка процентов", "Percent calibration"), Ui.Lang.t("раз в месяц, в прохладе: от 15 % одним заходом до 100 %, полчаса — и назад к режиму", "once a month, when cool: from 15% to 100% in one go, half an hour — then back to the mode")
+                        + (page.ch.nextCalibration > 0 ? Ui.Lang.t(" · следующая — ", " · next — ") + page.day(page.ch.nextCalibration) : "")
+                        + (page.ch.lastFull > 0 ? Ui.Lang.t(" · последний 100 %: ", " · last 100%: ") + page.day(page.ch.lastFull) : "")],
+                    ["lowoff", Ui.Lang.t("Выключить на 3 %", "Power off at 3%"), Ui.Lang.t("без кабеля на 3 % — аккуратно выключить телефон: лежать в нуле батарее вредно", "at 3% off the cable — power the phone off cleanly: sitting at zero harms the battery")]]
                 delegate: Item {
                     id: prow
                     required property var modelData
@@ -351,8 +361,8 @@ Item {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
-                        Seg { width: 64; text: "Выкл"; tone: prow.on ? "off" : "on"; onClicked: page.ch.call("SetOption", [prow.key, false]) }
-                        Seg { width: 64; text: "Вкл"; tone: prow.on ? "on" : "off"; onClicked: page.ch.call("SetOption", [prow.key, true]) }
+                        Seg { width: 64; text: Ui.Lang.t("Выкл", "Off"); tone: prow.on ? "off" : "on"; onClicked: page.ch.call("SetOption", [prow.key, false]) }
+                        Seg { width: 64; text: Ui.Lang.t("Вкл", "On"); tone: prow.on ? "on" : "off"; onClicked: page.ch.call("SetOption", [prow.key, true]) }
                     }
                 }
             }

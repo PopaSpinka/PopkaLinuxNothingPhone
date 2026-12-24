@@ -5,6 +5,7 @@
 # был ли палец на экране и какой поток движка в этот миг был занят. Нужен, когда робот (naomi-eye) жалобу не
 # повторяет. Замирания ровно через равные промежутки — признак таймера (docs/SMOOTH.md, раздел 16).
 # Замирание «палец на экране, шаг до — заметный, потом стоит» — палец поймал летящую страницу: это не поломка.
+# tools/phone hand лента ИМЯ [секунд] — то же для ленты программы ИМЯ (свой экран оболочки, без браузера): разбор по свайпам.
 import bisect, json, os, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,8 +97,108 @@ def analyse():
         for k, (d, n, off) in sorted(seen.items(), key=lambda x: -x[1][0])[:5]:
             print(f'      {k:26} {d / 1000:3.0f} мс  {n[:50]}  (начало {off / 1000:+.0f} мс)')
 
+# ---------- лента своей программы оболочки: tools/phone hand лента ИМЯ [секунд] ----------
+# Браузер и запись движка не нужны: смотрим, как едет сама картинка под пальцем и после отпускания. По каждому
+# свайпу: пропуски кадров, пока палец ведёт и пока лента едет сама; шаги картинки вокруг отпускания (скачок шага
+# в этот миг — рывок, даже если все кадры вышли вовремя); рывки на выбеге (шаг вдруг вырос). У пропуска — чей он:
+# программа не отдала кадр к сроку или отдала, а кадр опоздал.
+COMMITS = '/tmp/naomi-commits.txt'
+
+def record_feed(seconds, app):
+    wake()
+    sh('busctl --user call org.naomi.Shell /apps org.naomi.Shell.Apps Open s {app} >/dev/null'); time.sleep(2.5)
+    for f in (SHIFT, '/tmp/naomi-frames.txt', COMMITS, TOUCH):
+        if os.path.exists(f): os.remove(f)
+    open('/tmp/naomi-hand-start', 'w').write(str(time.monotonic_ns() // 1000))   # те же часы, что у оболочки
+    open('/tmp/naomi-probe-col', 'w').close()
+    print(f'\n  >>> ЛИСТАЙТЕ ЛЕНТУ! {seconds} секунд <<<\n', flush=True)
+    for left in range(seconds - 5, 0, -5):
+        time.sleep(5); print(f'  осталось {left} с', flush=True)
+    time.sleep(seconds % 5 or 5)
+    print('  >>> СТОП. Идёт разбор… <<<', flush=True)
+    os.remove('/tmp/naomi-probe-col'); time.sleep(0.5)
+    open('/tmp/naomi-frames.req', 'w').close(); time.sleep(3)
+
+def analyse_feed():
+    if not os.path.exists(SHIFT):
+        sys.exit('движения не было: кадры не записаны')
+    R = [(int(t) / 1e3, int(sft)) for t, sft, _ in (l.split() for l in open(SHIFT))]   # мкс, сдвиг в строках панели
+    try: T = sorted(int(b) / 1e3 for a, b in (l.split() for l in open(TOUCH)))
+    except Exception: T = []
+    try: C = sorted(int(l.split()[0]) / 1e3 for l in open(COMMITS) if l.strip())
+    except Exception: C = []
+    # оболочка помнит кадры и касания прошлых записей — берём только эту
+    try: begin = int(open('/tmp/naomi-hand-start').read())
+    except Exception: begin = R[0][0]
+    R = [r for r in R if r[0] >= begin]
+    if len(R) < 10:
+        sys.exit('движения не было: в этой записи кадров нет')
+    T = [t for t in T if R[0][0] - 300000 <= t <= R[-1][0] + 500000]
+    if not T:
+        sys.exit('касаний в записи нет')
+    P = 8333.0
+    # свайпы: касания без пауз длиннее 80 мс
+    swipes, start = [], T[0]
+    for i in range(1, len(T) + 1):
+        if i == len(T) or T[i] - T[i-1] > 120000:
+            swipes.append((start, T[i-1]))
+            if i < len(T): start = T[i]
+    times = [r[0] for r in R]
+    def whose(t0, t1):   # отдала ли программа кадр за время пропуска
+        if not C: return ''
+        k = bisect.bisect_left(C, t0 - P)
+        n = sum(1 for c in C[k:k + 40] if c <= t1)
+        return 'программа кадр не отдала' if n < 2 else 'программа отдала, кадр опоздал'
+    def part(a, b):   # кадры записи в [a, b]
+        return R[bisect.bisect_left(times, a):bisect.bisect_right(times, b)]
+    def misses(F):
+        out = []
+        for i in range(1, len(F)):
+            g = F[i][0] - F[i-1][0]
+            if 1.5 * P < g < 400000 and abs(F[i][1]) >= 2 and abs(F[i-1][1]) >= 2:
+                out.append((F[i-1][0], g))
+        return out
+    print(f'запись {(R[-1][0] - R[0][0]) / 1e6:.1f} с, кадров {len(R)}, свайпов {len(swipes)}; период экрана {P / 1000:.2f} мс; '
+          f'шаг — на сколько строк панели сдвинулась картинка за кадр')
+    total = 0
+    for n, (down, up) in enumerate(swipes, 1):
+        nxt = swipes[n][0] if n < len(swipes) else R[-1][0]
+        drag = part(down, up)
+        coast = part(up, nxt)
+        # выбег кончился: картинка стоит 100 мс
+        end = len(coast)
+        for i in range(len(coast)):
+            if coast[i][1] == 0 and all(c[1] == 0 for c in coast[i:i + 12]):
+                end = i; break
+        coast = coast[:end]
+        md, mc = misses(drag), misses(coast)
+        stood = sum(1 for i in range(2, len(drag) - 2) if drag[i][1] == 0 and abs(drag[i-1][1]) >= 4 and abs(drag[i+1][1]) >= 4)
+        jerks = [(coast[i][0], coast[i-1][1], coast[i][1]) for i in range(2, len(coast))
+                 if abs(coast[i][1]) > abs(coast[i-1][1]) * 1.3 + 6 and abs(coast[i-1][1]) <= abs(coast[i-2][1]) * 1.1 + 2]
+        before = [f[1] for f in drag[-6:]]
+        after = [f[1] for f in coast[:12]]
+        total += len(md) + len(mc) + len(jerks)
+        print(f'\nсвайп {n}: палец вёл {(up - down) / 1000:.0f} мс, лента ехала сама {(coast[-1][0] - up) / 1000 if coast else 0:.0f} мс')
+        print(f'  под пальцем: кадров {len(drag)}, пропусков {len(md)}' + (f' (самый долгий {max(g for _, g in md) / 1000:.0f} мс)' if md else '')
+              + (f', картинка стояла посреди движения {stood} кадр.' if stood else ''))
+        print(f'  после отпускания: кадров {len(coast)}, пропусков {len(mc)}' + (f' (самый долгий {max(g for _, g in mc) / 1000:.0f} мс)' if mc else '')
+              + (f', рывков {len(jerks)}' if jerks else ''))
+        print(f'  шаги: до отпускания {before} | после {after}')
+        for t, g in sorted(md + mc, key=lambda x: -x[1])[:4]:
+            print(f'    пропуск {g / 1000:.0f} мс через {(t - up) / 1000:+.0f} мс от отпускания: {whose(t, t + g)}')
+        for t, a, b in jerks[:3]:
+            print(f'    рывок через {(t - up) / 1000:+.0f} мс от отпускания: шаг {a} → {b}')
+    print(f'\nитого замечаний: {total}')
+
 def main():
     args = sys.argv[1:]
+    if 'лента' in args:
+        seconds = next((int(a) for a in args if a.isdigit()), 15)
+        app = next((a for a in args if a.isalpha() and a.isascii()), 'gallery')   # какую программу открыть
+        if 'разбор' not in args:
+            record_feed(max(5, min(16, seconds)), app)   # кольцо записи — 2048 кадров, 17 с при 120 Гц
+        analyse_feed()
+        return
     url = next((a for a in args if '://' in a), 'https://4pda.to/')
     seconds = next((int(a) for a in args if a.isdigit()), 30)
     if 'разбор' not in args:

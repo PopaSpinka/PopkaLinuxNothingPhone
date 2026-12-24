@@ -3,6 +3,7 @@
 // каретка 1,5 × 16 янтарём, мигает по 530 мс. Печатают в вкладке с сайтом — справа звёздочка «в Избранное»
 // (щелчок по ней строку не отпускает). Enter — адрес или поиск (WebState.submit), Esc — отпустить.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
@@ -47,7 +48,7 @@ Item {
             height: parent.height
             verticalAlignment: Text.AlignVCenter
             visible: f.sentShown || input.text === "" || !f.st.focused
-            text: f.sentShown ? f.st.sent : f.st.focused || !f.tab || f.tab.url === "" ? "Поиск" : ""
+            text: f.sentShown ? f.st.sent : f.st.focused || !f.tab || f.tab.url === "" ? Ui.Lang.t("Поиск", "Search") : ""
             font: input.font
             color: f.sentShown ? DeskStyle.text : DeskStyle.dim
         }
@@ -136,7 +137,7 @@ Item {
             id: starArea
             anchors.fill: parent
             hoverEnabled: true
-            onPressed: naomiWeb.send({ type: "bookmark", url: f.tab.url, title: f.tab.title, on: !f.starred })
+            onPressed: deskWeb.send({ type: "bookmark", url: f.tab.url, title: f.tab.title, on: !f.starred })
         }
     }
 
@@ -150,7 +151,7 @@ Item {
         } else if (ctrl && (e.key === Qt.Key_W || e.key === Qt.Key_F4)) {
             f.st.close(f.st.active)
         } else if (ctrl && shift && e.key === Qt.Key_T) {
-            naomiWeb.send({ type: "restore-closed" })
+            deskWeb.send({ type: "restore-closed" })
         } else if (ctrl && (e.key === Qt.Key_T || e.key === Qt.Key_N)) {
             f.st.newTab()
         } else if (ctrl && e.key === Qt.Key_L) {
@@ -158,10 +159,10 @@ Item {
         } else if (ctrl && (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab || e.key === Qt.Key_PageDown
                             || e.key === Qt.Key_PageUp)) {
             f.st.blurField(false)
-            naomiWeb.send({ type: "cycle", step: shift || e.key === Qt.Key_Backtab || e.key === Qt.Key_PageUp ? -1 : 1 })
+            deskWeb.send({ type: "cycle", step: shift || e.key === Qt.Key_Backtab || e.key === Qt.Key_PageUp ? -1 : 1 })
         } else if (ctrl && e.key >= Qt.Key_1 && e.key <= Qt.Key_9) {
             f.st.blurField(false)
-            naomiWeb.send({ type: "select", index: e.key === Qt.Key_9 ? -1 : e.key - Qt.Key_1 })
+            deskWeb.send({ type: "select", index: e.key === Qt.Key_9 ? -1 : e.key - Qt.Key_1 })
         } else if ((ctrl && ![Qt.Key_A, Qt.Key_C, Qt.Key_X, Qt.Key_V, Qt.Key_Z, Qt.Key_Left, Qt.Key_Right,
                               Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Insert].includes(e.key))
                    || (e.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {

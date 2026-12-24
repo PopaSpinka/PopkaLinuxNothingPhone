@@ -22,6 +22,11 @@ if(NAOMI_MAINLINE)
     # «Браузер» (apps/web, docs/WEB.md) — если в системе есть Qt WebEngine с заголовками (qt6-qtwebengine-dev)
     find_package(Qt6 6.5 QUIET COMPONENTS WebEngineQuick WebEngineCore Sql)
     add_subdirectory(input)
+    pkg_check_modules(GLES REQUIRED IMPORTED_TARGET egl glesv2 gbm)
+    add_subdirectory(stream)
+    add_subdirectory(files)
+    add_subdirectory(preview)
+    add_subdirectory(term)
     add_subdirectory(app)
     add_subdirectory(kmsflip)
     add_subdirectory(naomid)
@@ -60,4 +65,6 @@ add_custom_target(naomi-ui-qml ALL
     COMMAND $<TARGET_FILE:Qt6::qsb> --glsl "100 es,120,150" -o ${CMAKE_BINARY_DIR}/qml/Naomi/Ui/shaders/morph.frag.qsb
             ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/morph.frag
     COMMAND $<TARGET_FILE:Qt6::qsb> --glsl "100 es,120,150" -o ${CMAKE_BINARY_DIR}/qml/Naomi/Ui/shaders/edgeblur.frag.qsb
-            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/edgeblur.frag)
+            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/edgeblur.frag
+    COMMAND $<TARGET_FILE:Qt6::qsb> --glsl "100 es,120,150" -o ${CMAKE_BINARY_DIR}/qml/Naomi/Ui/shaders/reveal.frag.qsb
+            ${CMAKE_SOURCE_DIR}/ui/Naomi/Ui/shaders/reveal.frag)

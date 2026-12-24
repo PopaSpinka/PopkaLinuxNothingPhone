@@ -45,7 +45,8 @@ all on Linux, all connected, all driven by my own agent.**
 | [Audio playback through the built-in speakers](docs/HARDWARE.md#звук-из-приложений) with the `r108` kernel or later and updated services from `tools/phone install` | |
 | [Vibration through `feedbackd`](docs/HARDWARE.md#вибромотор) with the `r109` kernel and the device rule from `tools/phone install`. Confirmed on the phone after reboot. | |
 | [Networking over the USB cable](docs/HARDWARE.md#сеть-по-кабелю): SSH and about 300 Mbit/s to the computer, survives reboots and replugging. Needs the `r109` kernel | |
-| Russian and English, switched on the fly | Desktop mode and apps from my previous project (not ported yet) |
+| Russian and English, switched on the fly | Games and Android apps from my previous project (not ported yet) |
+| **[A desktop on a monitor](docs/DESKTOP.md)**: menu bar, windows, mouse and keyboard, 75 fps at 2560 × 1440, over Wi-Fi or the USB cable through a Raspberry Pi 5. Browser, Files, Preview, Terminal. Needs the `r117` kernel | The receiver for the Raspberry Pi ([PopkaDisplay](https://github.com/PopaSpinka/PopkaDisplay)): its part for this phone is not published yet |
 | System updates from the shell, with rollback | |
 | Home screen: a big dot-matrix clock and the weather (now, feels like, the next six hours) | |
 | [PopkaWatch watches](docs/WATCH.md) over Bluetooth LE: the phone sends the time and the weather, shows the watch's battery, pairs and unpairs | |
@@ -54,6 +55,13 @@ all on Linux, all connected, all driven by my own agent.**
 
 Details, honestly marked as "tested" and "not tested": [docs/STATUS.md](docs/STATUS.md) and
 [docs/HARDWARE.md](docs/HARDWARE.md) (in Russian).
+
+**The desktop on a monitor** — drawn by the phone, shown through a Raspberry Pi 5 at 75 fps
+([how it works](docs/DESKTOP.md)):
+
+![Desktop on a monitor: the browser and the system monitor](docs/screens/17-desktop.jpg)
+
+![Desktop on a monitor: Files in front of the browser](docs/screens/18-desktop-files.jpg)
 
 <details>
 <summary><b>All screens</b></summary>
@@ -64,8 +72,9 @@ Details, honestly marked as "tested" and "not tested": [docs/STATUS.md](docs/STA
 
 ## Roadmap
 
-- [ ] **Wireless desktop.** This phone has no video output over the cable in hardware, so a full desktop on a
-      monitor has to go over the air. How it looked on my previous phone: [PopkaPhone](https://github.com/PopaSpinka/PopkaPhone).
+- [x] **Desktop on a monitor.** This phone has no video output over the cable in hardware, so the desktop is
+      streamed to a Raspberry Pi 5, over Wi-Fi or the USB cable: [docs/DESKTOP.md](docs/DESKTOP.md). Still to do:
+      publish the receiver, port games and Android apps.
 - [ ] **My watch.** ESP32-S3 watches fully supported and synced with the phone. The editor I build watch
       screens with: [PopkaStudio](https://github.com/PopaSpinka/PopkaStudio).
 - [ ] **My desktop computer** in the same ecosystem, everything talking to everything.

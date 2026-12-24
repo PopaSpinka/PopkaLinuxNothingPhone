@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -182,11 +183,187 @@ static void put(char kind, int64_t t0, int64_t t1, int64_t a, int64_t b)
         dump();
 }
 
+// --- 5. включение и гашение панели — не в потоке интерфейса ---
+// Qt включает панель из потока интерфейса (QPlatformScreen::setPowerState → свойство DPMS), и ядро возвращает вызов,
+// когда панель включилась: около 0,2 с. Всё это время поток интерфейса стоял, а в нём рисуется рабочий стол для
+// монитора — стол замирал на 0,25–0,28 с при каждом включении экрана телефона (14 декабря 2026, docs/DESKTOP.md,
+// «Экран телефона и стол»). Здесь вызов уходит в свой поток и возвращается сразу. Пока панель переключается, кадры
+// экрану не отдаются (поток отрисовки ждёт до периода экрана и получает ответ, как у ядра для погашенного экрана, — Qt
+// к нему готов): иначе поток отрисовки встал бы в
+// ядре за тем же замком, а поток интерфейса — за ним. Когда панель переключилась — сигнал в naomi_kms_power_fd():
+// оболочка перерисовывает экран (кадры, не отданные за это время, пропали).
+// Выключить: NAOMI_KMS_POWER_SYNC=1.
+static pthread_mutex_t pw_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pw_cond = PTHREAD_COND_INITIALIZER, pw_done = PTHREAD_COND_INITIALIZER;
+static struct { int fd; uint32_t connector, property; uint64_t value; } pw_job;
+static int pw_have, pw_started, pw_fd = -1;
+static volatile int pw_busy;
+static int (*pw_real)(int, uint32_t, uint32_t, uint64_t);
+
+static void *pw_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&pw_lock);
+    for (;;) {
+        while (!pw_have)
+            pthread_cond_wait(&pw_cond, &pw_lock);
+        const int fd = pw_job.fd;
+        const uint32_t connector = pw_job.connector, property = pw_job.property;
+        const uint64_t value = pw_job.value;
+        pw_have = 0;
+        pthread_mutex_unlock(&pw_lock);
+        pw_real(fd, connector, property, value);
+        pthread_mutex_lock(&pw_lock);
+        if (!pw_have) {   // новых просьб нет — панель в нужном состоянии
+            pw_busy = 0;
+            pthread_cond_broadcast(&pw_done);
+            const uint64_t one = 1;
+            if (pw_fd >= 0 && write(pw_fd, &one, sizeof one) < 0) {}
+        }
+    }
+    return NULL;
+}
+
+int drmModeConnectorSetProperty(int fd, uint32_t connector_id, uint32_t property_id, uint64_t value)
+{
+    static int sync = -1;
+    static uint32_t dpms_id;
+    if (!pw_real)
+        pw_real = dlsym(RTLD_NEXT, "drmModeConnectorSetProperty");
+    if (sync < 0) {
+        const char *e = getenv("NAOMI_KMS_POWER_SYNC");
+        sync = e && *e == '1';
+    }
+    if (!sync && property_id != dpms_id) {   // в свой поток — только питание панели
+        drmModePropertyPtr p = drmModeGetProperty(fd, property_id);
+        if (p && !strcmp(p->name, "DPMS"))
+            dpms_id = property_id;
+        if (p)
+            drmModeFreeProperty(p);
+    }
+    if (sync || property_id != dpms_id)
+        return pw_real(fd, connector_id, property_id, value);
+    pthread_mutex_lock(&pw_lock);
+    if (pw_fd < 0)
+        pw_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (!pw_started) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, pw_main, NULL)) {
+            pthread_mutex_unlock(&pw_lock);
+            return pw_real(fd, connector_id, property_id, value);
+        }
+        pthread_detach(t);
+        pw_started = 1;
+    }
+    pw_job.fd = fd;
+    pw_job.connector = connector_id;
+    pw_job.property = property_id;
+    pw_job.value = value;
+    pw_have = 1;
+    pw_busy = 1;
+    pthread_cond_signal(&pw_cond);
+    pthread_mutex_unlock(&pw_lock);
+    return 0;
+}
+
+// Читается после каждого переключения панели (eventfd); −1 — переключений ещё не было или они идут по-старому.
+__attribute__((visibility("default"))) int naomi_kms_power_fd(void)
+{
+    pthread_mutex_lock(&pw_lock);
+    if (pw_fd < 0)
+        pw_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    const int fd = pw_fd;
+    pthread_mutex_unlock(&pw_lock);
+    return fd;
+}
+
+// --- 6. Заявка экрану не растёт после отказа -------------------------------------------------------------------
+// Qt собирает кадр экрану «заявкой» — списком свойств (какой кадр, куда, какого размера). После отказа ядра
+// (панель погашена, идёт переключение питания) Qt заявку НЕ очищает (QKmsDevice::threadLocalAtomicCommit: при
+// ошибке — только строка в журнал) и следующий кадр дописывает в ту же. Заявка росла на десяток свойств с каждым
+// кадром; libdrm при каждой отдаче копирует и сортирует её целиком — через несколько тысяч кадров одна отдача
+// занимала 40–100 мс чистой работы процессора (профиль: 94 % потока отрисовки в memmove под
+// drmModeAtomicCommit). Поток отрисовки — с приоритетом реального времени и пределом непрерывной работы 200 мс:
+// ядро убивало оболочку сигналом 9 (14 декабря 2026, шесть раз за день; docs/DIAG.md, «Оболочку убивало ядро»).
+// Здесь ведём свой список «свойство → последнее значение» для текущей заявки; после отказа заявку сбрасываем и
+// записываем в неё этот список — смысл тот же (позднее значение и так перекрывало раннее), а длина постоянна.
+// Выключить: NAOMI_KMS_REQ_GROW=1.
+#define REQ_MAX 192
+static pthread_mutex_t rq_lock = PTHREAD_MUTEX_INITIALIZER;
+static drmModeAtomicReqPtr rq_req;
+static struct { uint32_t obj, prop; uint64_t value; } rq[REQ_MAX];
+static int rq_n, rq_over;
+static int (*rq_add)(drmModeAtomicReqPtr, uint32_t, uint32_t, uint64_t);
+
+int drmModeAtomicAddProperty(drmModeAtomicReqPtr req, uint32_t object_id, uint32_t property_id, uint64_t value)
+{
+    if (!rq_add)
+        rq_add = dlsym(RTLD_NEXT, "drmModeAtomicAddProperty");
+    pthread_mutex_lock(&rq_lock);
+    if (req != rq_req) {   // новая заявка (прошлую Qt отдал и освободил)
+        rq_req = req;
+        rq_n = rq_over = 0;
+    }
+    int i = 0;
+    while (i < rq_n && (rq[i].obj != object_id || rq[i].prop != property_id))
+        i++;
+    if (i < REQ_MAX) {
+        rq[i].obj = object_id;
+        rq[i].prop = property_id;
+        rq[i].value = value;
+        if (i == rq_n)
+            rq_n++;
+    } else {
+        rq_over = 1;   // столько разных свойств не бывает; тогда заявку не трогаем
+    }
+    pthread_mutex_unlock(&rq_lock);
+    return rq_add(req, object_id, property_id, value);
+}
+
+// после отказа: в заявке оставить по одному, последнему, значению каждого свойства
+static void rq_shrink(drmModeAtomicReqPtr req)
+{
+    static int grow = -1;
+    if (grow < 0) {
+        const char *v = getenv("NAOMI_KMS_REQ_GROW");
+        grow = v && *v == '1';
+    }
+    if (grow || !rq_add)
+        return;
+    pthread_mutex_lock(&rq_lock);
+    if (req == rq_req && !rq_over && rq_n > 0 && drmModeAtomicGetCursor(req) > rq_n) {
+        drmModeAtomicSetCursor(req, 0);
+        for (int i = 0; i < rq_n; i++)
+            rq_add(req, rq[i].obj, rq[i].prop, rq[i].value);
+    }
+    pthread_mutex_unlock(&rq_lock);
+}
+
 int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *user_data)
 {
     static int (*real)(int, drmModeAtomicReqPtr, uint32_t, void *);
     if (!real)
         real = dlsym(RTLD_NEXT, "drmModeAtomicCommit");
+    if (pw_busy && !(flags & DRM_MODE_ATOMIC_TEST_ONLY)) {   // панель переключается — кадр не отдаём (пункт 5)
+        // Ждём конца переключения, но не дольше периода экрана: без ожидания поток отрисовки крутил бы кадры
+        // вхолостую (отказ каждые 2 мс), с долгим — держал бы поток интерфейса
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 8000000;
+        if (until.tv_nsec >= 1000000000) {
+            until.tv_nsec -= 1000000000;
+            ++until.tv_sec;
+        }
+        pthread_mutex_lock(&pw_lock);
+        while (pw_busy && !pthread_cond_timedwait(&pw_done, &pw_lock, &until)) {}
+        const int busy = pw_busy;
+        pthread_mutex_unlock(&pw_lock);
+        if (busy) {
+            rq_shrink(req);
+            errno = EINVAL;
+            return -EINVAL;
+        }
+    }
     if (!nonblock && !(flags & DRM_MODE_ATOMIC_TEST_ONLY))
         flags &= ~(uint32_t)DRM_MODE_ATOMIC_NONBLOCK;
     const int64_t t0 = ring ? now() : 0;
@@ -195,6 +372,29 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
         const int e = errno;
         put('C', t0, now(), flags, ret ? -e : 0);   // C: начало и конец вызова, пометки, итог
         errno = e;
+    }
+    // Ядро кадр не приняло (панель погашена — отказ приходит сразу). Qt после отказа не ждёт обновления экрана и
+    // тут же рисует следующий кадр: поток отрисовки крутился вхолостую, по 3–4 мс на круг. А у него приоритет
+    // реального времени с пределом непрерывной работы (RLIMIT_RTTIME, thread_boost.cpp) — через секунду ядро
+    // убивало оболочку сигналом 9 (14 декабря 2026 — шесть раз: замер bench просит рисовать каждый период, а экран
+    // в этот миг гас; docs/DIAG.md, «Оболочку убивало ядро»). Отказ — значит, один период экрана спим: кадров
+    // всё равно никто не видит, поток не крутится, счёт непрерывной работы сбрасывается.
+    // Выключить (для проверки страховки): NAOMI_KMS_FAIL_SPIN=1.
+    if (ret && !(flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+        const int e0 = errno;
+        rq_shrink(req);
+        errno = e0;
+        static int spin = -1;
+        if (spin < 0) {
+            const char *v = getenv("NAOMI_KMS_FAIL_SPIN");
+            spin = v && *v == '1';
+        }
+        if (!spin) {
+            const int e = errno;
+            const struct timespec nap = {0, 8000000};
+            nanosleep(&nap, NULL);
+            errno = e;
+        }
     }
     return ret;
 }

@@ -2,6 +2,7 @@
 // на столько, сколько прислал зритель: у приставки щелчок уже по настройкам (строк, направление, плавность, разгон),
 // так их видно вживую. Справа — полоса прокрутки 2 точки.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Rectangle {
@@ -40,7 +41,7 @@ Rectangle {
                     x: 46
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
-                    text: parent.tenth ? "— " + (index + 1) + "-я —" : "строка списка"
+                    text: parent.tenth ? "— " + (index + 1) + Ui.Lang.t("-я —", "th —") : Ui.Lang.t("строка списка", "list row")
                     font.family: DeskStyle.mono
                     font.pixelSize: 12
                     color: parent.tenth ? DeskStyle.amber : DeskStyle.muted

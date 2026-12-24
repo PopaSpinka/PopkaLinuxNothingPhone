@@ -2,6 +2,7 @@
 // «Тёмные» — без картинки, «Из «Файлов»…» — открыть «Файлы» в «Изображениях»: картинка там правой кнопкой → «Сделать
 // фоном рабочего стола» ляжет в собрание. Слева — монитор приставки с выбранными обоями; без дока у неё — те же.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
@@ -16,15 +17,16 @@ Item {
             const name = path.substring(path.lastIndexOf("/") + 1)
             out.push({ kind: "file", path: path, title: name.replace(/\.[^.]*$/, ""), sub: "" })
         }
-        out.push({ kind: "dark", path: "", title: "Тёмные", sub: "без картинки" })
-        out.push({ kind: "files", path: "", title: "Из «Файлов»…", sub: "картинка с телефона" })
+        out.push({ kind: "dark", path: "", title: Ui.Lang.t("Тёмные", "Dark"), sub: Ui.Lang.t("без картинки", "no picture") })
+        out.push({ kind: "files", path: "", title: Ui.Lang.t("Из «Файлов»…", "From Files…"),
+                   sub: Ui.Lang.t("картинка с телефона", "picture from the phone") })
         return out
     }
     readonly property string currentName: {
         if (current === "")
-            return "тёмные"
+            return Ui.Lang.t("тёмные", "dark")
         const t = tiles.find(o => o.kind === "file" && o.path === current)
-        return t ? t.title : "своя картинка"
+        return t ? t.title : Ui.Lang.t("своя картинка", "custom picture")
     }
 
     Column {
@@ -35,12 +37,12 @@ Item {
         Item {
             width: col.width
             height: 30
-            BackButton { id: back; text: "Экран"; onClicked: page.sw.page = "screen" }
+            BackButton { id: back; text: Ui.Lang.t("Экран", "Display"); onClicked: page.sw.page = "screen" }
             Head {
                 x: back.width + 14; y: (30 - height) / 2
                 width: col.width - x
-                title: "ОБОИ"
-                info: "сейчас: " + page.currentName
+                title: Ui.Lang.t("ОБОИ", "WALLPAPER")
+                info: Ui.Lang.t("сейчас: ", "now: ") + page.currentName
             }
         }
         Row {
@@ -53,7 +55,7 @@ Item {
                     width: 300
                     wrapMode: Text.Wrap
                     lineHeight: 1.3
-                    text: "ложатся с обрезкой краёв, как в НаомиОС; без дока у приставки — те же обои"
+                    text: Ui.Lang.t("ложатся с обрезкой краёв, как в НаомиОС; без дока у приставки — те же обои", "cropped at the edges to fill, as in NaomiOS; undocked, the set-top box shows the same wallpaper")
                     font.family: DeskStyle.mono
                     font.pixelSize: 12
                     color: DeskStyle.dim
@@ -129,7 +131,7 @@ Item {
                             y: thumb.height + 8 + 14 + 6 + tile.dy
                             width: tile.width
                             elide: Text.ElideMiddle
-                            text: tile.on && tile.modelData.kind === "file" ? "сейчас на столе" : tile.modelData.sub
+                            text: tile.on && tile.modelData.kind === "file" ? Ui.Lang.t("сейчас на столе", "on the desktop now") : tile.modelData.sub
                             font.family: DeskStyle.mono
                             font.pixelSize: 12
                             color: DeskStyle.dim
@@ -153,7 +155,7 @@ Item {
             width: col.width
             wrapMode: Text.Wrap
             lineHeight: 1.3
-            text: "своя картинка — в «Файлах»: правой кнопкой по ней → «Сделать фоном рабочего стола»; она появится здесь"
+            text: Ui.Lang.t("своя картинка — в «Файлах»: правой кнопкой по ней → «Сделать фоном рабочего стола»; она появится здесь", "your own picture — in Files: right-click it → “Set as desktop wallpaper”; it will show up here")
             font.family: DeskStyle.mono
             font.pixelSize: 12
             color: DeskStyle.dim

@@ -1,0 +1,25 @@
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -460,6 +460,22 @@
+ 		return 0;
+ 	}
+ 
++	/*
++	 * NAOMI: gen1 firmware takes frame buffers only in a started session,
++	 * and the session is started by STREAMON of the input queue. GStreamer
++	 * restarts the capture queue first after a seek; a capture buffer
++	 * queued before the input STREAMON went to the stopped session, the
++	 * firmware answered with an error and the instance was lost
++	 * ("error in ftb done", STREAMON -EBUSY). Keep such a buffer deferred:
++	 * iris_vb2_start_streaming() queues it once both queues run.
++	 */
++	if (buf->type == BUF_OUTPUT && inst->state == IRIS_INST_OUTPUT_STREAMING &&
++	    inst->core->iris_firmware_data == &iris_hfi_gen1_data &&
++	    !(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES)) {
++		buf->attr |= BUF_ATTR_DEFERRED;
++		return 0;
++	}
++
+ 	if (buf->type == BUF_INPUT) {
+ 		cur_buf_ns = ktime_get_ns();
+ 

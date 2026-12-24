@@ -12,8 +12,9 @@
 // растянутая; фото декодируется под размер стола (JPEG — сразу уменьшенным); соседние — заранее (до двух вперёд
 // по ходу листания и одно назад). Видео — naomiPreview.video (GStreamer, кадры NV12 → шейдер nv12.frag).
 import QtQuick
+import Naomi.Ui as Ui
 import QtQuick.Shapes
-import Qt5Compat.GraphicalEffects
+import QtQuick.Effects
 import Naomi.Preview
 import ".."
 
@@ -80,6 +81,8 @@ DeskWindow {
         if (kind === "image") {
             place(fitSize(info.width, info.height), fresh)
             loadImages()
+        } else if (kind === "pdf" || kind === "text") {
+            place(Qt.size(Math.min(area.width, 840), Math.round(area.height * 0.85)), fresh)
         } else if (kind === "video") {
             video.open(p)
             if (fresh) {
@@ -266,7 +269,7 @@ DeskWindow {
             if (info.format) parts.push(info.format)
         } else if (kind === "video") {
             if (video.frameSize.width > 0) parts.push(video.frameSize.width + " × " + video.frameSize.height)
-            parts.push(info.format || "ВИДЕО")
+            parts.push(info.format || Ui.Lang.t("ВИДЕО", "VIDEO"))
             if (video.duration > 0) parts.push(clock(video.position) + " / " + clock(video.duration))
         }
         if (info.sizeText) parts.push(info.sizeText)
@@ -312,10 +315,10 @@ DeskWindow {
         // нижние углы — по контуру окна (как страница браузера, WebWindow): только когда кадр до них доходит —
         // мелкое фото посередине лишнего прохода отрисовки не стоит
         readonly property rect shownBox: pv.kind === "image" ? pv.rectFor(pv.info.width, pv.info.height)
-                                       : pv.kind === "video" ? videoBox : Qt.rect(0, 0, 0, 0)
+                                       : documents.active ? Qt.rect(0, 0, width, height) : Qt.rect(0, 0, 0, 0)
         layer.enabled: pv.corner > 0 && shownBox.y + shownBox.height > height - pv.corner
                        && (shownBox.x < pv.corner || shownBox.x + shownBox.width > width - pv.corner)
-        layer.effect: OpacityMask { maskSource: canvasMask }
+        layer.effect: MultiEffect { maskEnabled: true; maskSource: canvasMask }
 
         // Фото: до четырёх в памяти — на экране и подгруженные заранее. Декодируется под размер стола (больше и
         // на весь стол не нужно): JPEG Qt читает сразу уменьшенным; на экране — мип-карты (большое — без ряби)
@@ -382,21 +385,11 @@ DeskWindow {
             property variant luma: lumaPlane
             property variant chroma: chromaPlane
             property matrix4x4 colorMatrix: pv.video.colorMatrix
+            // Углы и полоса хода — в том же проходе, что и NV12 → RGB.
+            property vector4d videoRect: Qt.vector4d(x, y, width, height)
+            property vector4d limits: Qt.vector4d(canvas.width, canvas.height, pv.corner,
+                pv.video.duration > 0 ? Math.min(1, pv.video.position / pv.video.duration) : 0)
             fragmentShader: "shaders/nv12.frag.qsb"
-        }
-        // полоса хода по низу кадра (видимой его части): дорожка белая .06, пройденное — янтарь .75
-        Item {
-            visible: pv.kind === "video" && pv.video.frameSize.width > 0
-            readonly property real x0: Math.max(canvas.videoBox.x, 0)
-            readonly property real x1: Math.min(canvas.videoBox.x + canvas.videoBox.width, canvas.width)
-            readonly property real y1: Math.min(canvas.videoBox.y + canvas.videoBox.height, canvas.height)
-            x: x0; y: y1 - 3; width: x1 - x0; height: 3   // VIDEO_BAR_H
-            Rectangle { anchors.fill: parent; color: Qt.rgba(1, 1, 1, 0.06) }
-            Rectangle {
-                height: parent.height
-                width: parent.width * (pv.video.duration > 0 ? Math.min(1, pv.video.position / pv.video.duration) : 0)
-                color: DeskStyle.amberA(0.75)
-            }
         }
         Item {   // ▶ на паузе — по центру кадра
             visible: pv.kind === "video" && pv.video.active && !pv.video.playing && pv.video.frameSize.width > 0
@@ -426,7 +419,7 @@ DeskWindow {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: parent.failed ? "НЕ ОТКРЫЛОСЬ" : pv.info.type || ""
+                text: parent.failed ? Ui.Lang.t("НЕ ОТКРЫЛОСЬ", "DID NOT OPEN") : pv.info.type || ""
                 font.family: DeskStyle.mono
                 font.pixelSize: 13
                 font.letterSpacing: 2
@@ -468,7 +461,7 @@ DeskWindow {
             Text {
                 id: loadingText
                 anchors.centerIn: parent
-                text: "ЗАГРУЖАЮ"
+                text: Ui.Lang.t("ЗАГРУЖАЮ", "LOADING")
                 font.family: DeskStyle.mono
                 font.pixelSize: 12
                 font.letterSpacing: 2
@@ -493,6 +486,14 @@ DeskWindow {
                 if (pv.kind === "video" && pv.video.active)
                     pv.video.toggle()
             }
+        }
+
+        Loader {
+            id: documents
+            anchors.fill: parent
+            active: pv.kind === "pdf" || pv.kind === "text"
+            source: active ? "DocumentView.qml" : ""
+            onLoaded: item.info = Qt.binding(() => pv.info)
         }
     }
     Item {

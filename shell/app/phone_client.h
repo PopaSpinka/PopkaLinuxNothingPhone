@@ -60,7 +60,8 @@ class PhoneClient : public QObject
     Q_PROPERTY(QObject *charge READ charge CONSTANT)
     Q_PROPERTY(QObject *glyph READ glyph CONSTANT)
     Q_PROPERTY(QObject *wifi READ wifi CONSTANT)
-    // интернет по кабелю через приставку (docs/PI.md): dock — приставка на кабеле, enabled — разрешён, active — идёт
+    // интернет по кабелю через Малинку (docs/DESKTOP.md): dock — кабель с сетью, enabled — разрешён, active — идёт,
+    // state — off | unplugged | checking | cable | none
     Q_PROPERTY(QObject *cable READ cable CONSTANT)
     Q_PROPERTY(QObject *cell READ cell CONSTANT)
     Q_PROPERTY(QObject *audio READ audio CONSTANT)

@@ -21,10 +21,20 @@ var CTL = {
 var GROUPS = { dp: ["du", "dd", "dl", "dr"], ls: ["ls_u", "ls_d", "ls_l", "ls_r", "l3"], rs: ["rs_u", "rs_d", "rs_l", "rs_r", "r3"] }
 var GNAME = { dp: "крестовина", ls: "левый стик", rs: "правый стик" }
 
+// Английские подписи (docs/LANG.md). Таблицы выше — русские; библиотека .pragma library не видит Lang, поэтому язык
+// передают доводом en (Ui.Lang.en) — так привязка в QML остаётся живой и подпись меняется вместе с языком.
+var EN = { "вверх": "up", "вниз": "down", "влево": "left", "вправо": "right", "нажать": "press", "★ снимок": "★ shot",
+           "P1 · правый лепесток": "P1 · right paddle", "P2 · левый лепесток": "P2 · left paddle",
+           "крестовина": "D-pad", "левый стик": "left stick", "правый стик": "right stick",
+           "ПР.SH": "R.SH", "ПР.CT": "R.CT", "ПР.AL": "R.AL", "ТУРБО A": "TURBO A", "ТУРБО B": "TURBO B",
+           "СТИК": "STICK", "КРЕСТ": "D-PAD", "СТРЕЛКИ": "ARROWS", "ЛЕВЫЙ СТИК": "LEFT STICK", "КРЕСТОВИНА": "D-PAD",
+           "ПРАВЫЙ СТИК": "RIGHT STICK", "P1 · СЗАДИ": "P1 · BACK", "P2 · СЗАДИ": "P2 · BACK" }
+function tr(s, en) { return en && EN[s] ? EN[s] : s }
+
 function group(id) { return CTL[id] ? CTL[id].g : id }
-function fullName(id) {
+function fullName(id, en) {
     var c = CTL[id]
-    return c ? (GNAME[c.g] ? GNAME[c.g] + " · " : "") + c.n : ""
+    return c ? (GNAME[c.g] ? tr(GNAME[c.g], en) + " · " : "") + tr(c.n, en) : ""
 }
 
 // клавиши: как подписать на клавиатуре (KL) и коротко — на кнопке геймпада (KS)
@@ -33,7 +43,7 @@ var KL = { Esc: "ESC", Backspace: "⌫", Tab: "TAB", Caps: "CAPS", Enter: "ENTER
 var KS = { Esc: "ESC", Backspace: "⌫", Tab: "TAB", Caps: "CAPS", Enter: "ENT", Shift: "SHFT", RShift: "ПР.SH",
            Ctrl: "CTRL", RCtrl: "ПР.CT", Alt: "ALT", RAlt: "ПР.AL", Space: "SPC", Up: "↑", Down: "↓", Left: "←", Right: "→" }
 function kname(k) { return k ? (KL[k] || k) : "" }
-function kshort(k) { return k ? (KS[k] || k) : "" }
+function kshort(k, en) { return k ? tr(KS[k] || k, en) : "" }
 
 // ряды клавиатуры: [клавиша, ширина в клавишах]; ARROWS — стрелки, как у Magic Keyboard (↑ над ↓ — вполвысоты)
 var ROWS = [
@@ -64,19 +74,19 @@ var NATIVE = {
            ls_u: "СТИК", ls_d: "СТИК", ls_l: "СТИК", ls_r: "СТИК", rs_u: "СТИК", rs_d: "СТИК", rs_l: "СТИК", rs_r: "СТИК" }
 }
 // подпись стика или крестовины целиком: «СТРЕЛКИ», «WASD», клавиши по порядку ↑ ↓ ← →, нет ни одной — «—»
-function groupSum(g, keys, nat, native) {
+function groupSum(g, keys, nat, native, en) {
     var ids = GROUPS[g].slice(0, 4)
     if (native) {
         var v = nat[ids[0]]
-        return v === "↑" ? "КРЕСТ" : v ? v : "—"
+        return v === "↑" ? tr("КРЕСТ", en) : v ? tr(v, en) : "—"
     }
     var ks = ids.map(function (i) { return keys[i] || "" })
     var j = ks.join()
-    if (j === "Up,Down,Left,Right") return "СТРЕЛКИ"
+    if (j === "Up,Down,Left,Right") return tr("СТРЕЛКИ", en)
     if (j === "W,S,A,D") return "WASD"
     if (j === "I,K,J,L") return "IJKL"
     if (ks.every(function (k) { return !k })) return "—"
-    return ks.map(function (k) { return kshort(k) || "·" }).join(" ")
+    return ks.map(function (k) { return kshort(k, en) || "·" }).join(" ")
 }
 
 // ---------- рисунок: 8BitDo Ultimate спереди (точки — по фото и инструкции, поле 600 × 400) ----------

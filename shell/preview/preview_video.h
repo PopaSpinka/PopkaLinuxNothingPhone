@@ -1,6 +1,7 @@
 // НаомиФон — видео «Просмотра» рабочего стола (docs/DESKTOP.md, «Просмотр»; у НаомиОС — src/preview-video.c):
 // GStreamer playbin, кадры — в appsink, звук — в выход по умолчанию (PulseAudio: куда идёт звук стола).
-// Декодер playbin выбирает сам, и на телефоне это аппаратные декодеры Android (amcviddec-c2qti…: H.264, HEVC, VP9,
+// Nothing использует V4L2 и один конвейер, перемотка — на месте; при ошибке Iris повторяет открытие программно.
+// На Pixel аппаратные декодеры Android (amcviddec-c2qti…: H.264, HEVC, VP9,
 // 4K) — 25 % одного ядра вместо 73 % у программного H.264, но первый кадр у них — через 1,1–1,9 с (запуск декодера
 // Android). Поэтому первый кадр рядом снимает второй, короткий конвейер программным декодером (openh264, libde265,
 // vpx — 0,15–0,3 с): окно с ним открывается сразу, а когда пойдёт основной, его первый кадр — тот же (ролик играет с
@@ -15,6 +16,9 @@
 #include <QTimer>
 
 #include <memory>
+#include <atomic>
+#include <future>
+#include <vector>
 
 typedef struct _GstElement GstElement;
 typedef struct _GstSample GstSample;
@@ -81,7 +85,15 @@ private:
     void onError(int generation, const QString &text);
     void stopPoster();
     void updatePosition();
-    static void teardown(GstElement *pipeline);   // в NULL и прочь — своим потоком (декодер Android отпускается не сразу)
+    void activate(int generation);
+    void watchSeek(double target);
+    void start(const QString &path, bool software, double resume = 0, bool playing = true);
+    QString m_path;
+    std::shared_ptr<std::atomic_bool> m_hardware;
+    double m_resume = 0;
+    bool m_software = false;
+    std::vector<std::future<void>> m_retiring;
+    void teardown(GstElement *pipeline);   // в NULL и прочь — своим потоком (декодер Android отпускается не сразу)
 
     GstElement *m_play = nullptr, *m_poster = nullptr;
     int m_generation = 0;
@@ -92,8 +104,11 @@ private:
     double m_position = 0, m_duration = 0;
     QTimer m_tick;   // полоса хода и время на полосе окна — 4 раза в секунду (VIDEO_TICK_MS 250)
     std::shared_ptr<const VideoFrame> m_frame;
+    std::weak_ptr<const VideoFrame> m_retiringFrame;
     quint64 m_serial = 0;
     qint64 m_openedUs = 0;
+    qint64 m_seekUs = 0;        // идёт перемотка на Iris, ждём первый кадр после неё
+    double m_seekTarget = 0;
 
     QMutex m_mutex;              // кадр из потока GStreamer
     int m_statArrived = 0, m_statShown = 0;   // за секунду: прислал декодер, дошло до стола (журнал)

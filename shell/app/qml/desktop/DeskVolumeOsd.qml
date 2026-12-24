@@ -5,6 +5,7 @@
 // Она же — сообщение (osd_show_message): «СКРИНШОТ ——— НЕ ПОЛУЧИЛСЯ» и ниже, мелко, почему; держится 2 с.
 // И она же — другая шкала (showLevel): «ЯРКОСТЬ 70%» после клавиш яркости — вид тот же.
 import QtQuick
+import Naomi.Ui as Ui
 
 Item {
     id: osd
@@ -78,8 +79,8 @@ Item {
     Plate {
         x: 16; y: 14
         width: 256
-        title: osd.message ? osd.title : osd.levelTitle !== "" ? osd.levelTitle : "ГРОМКОСТЬ"
-        note: osd.message ? osd.value : osd.levelTitle !== "" ? osd.level + "%" : osd.muted ? "БЕЗ ЗВУКА" : osd.volume + "%"
+        title: osd.message ? osd.title : osd.levelTitle !== "" ? osd.levelTitle : Ui.Lang.t("ГРОМКОСТЬ", "VOLUME")
+        note: osd.message ? osd.value : osd.levelTitle !== "" ? osd.level + "%" : osd.muted ? Ui.Lang.t("БЕЗ ЗВУКА", "MUTED") : osd.volume + "%"
     }
     FontMetrics { id: metaFont; font: lineText.font }
     Text {   // почему: моно приглушённым (N_META − 0,5 = 12,5; размер в пикселях у Qt целый), на 12 ниже шильдика

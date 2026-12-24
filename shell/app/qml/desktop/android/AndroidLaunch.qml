@@ -27,7 +27,7 @@ Item {
         x: 16; y: 14
         width: 256
         title: "ANDROID"
-        note: osd.starting ? "ВКЛЮЧАЕТСЯ" : "ОТКРЫВАЕТСЯ"
+        note: osd.starting ? Lang.t("ВКЛЮЧАЕТСЯ", "STARTING") : Lang.t("ОТКРЫВАЕТСЯ", "OPENING")
     }
     Spinner {
         x: 16; y: 14 + 18 + 8

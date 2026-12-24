@@ -24,17 +24,36 @@ Item {
     property string app: ""                 // открытая программа; "" — главный экран
     property string settingsSection: ""     // раздел «Настроек» ("wifi", "bluetooth"), пока их страница ещё создаётся
     // Программа над главным — Naomi.Ui Axis (переходы Попка Студио для 7″, docs/SHELL.md «Переходы»):
-    // 0 — главный, 1 — программа. Открыть — вбок, так же, как раздел внутри «Настроек» (0,30 с: главный уезжает
-    // влево и гаснет, программа приезжает справа; просьба владельца 2 декабря 2026, прежде было fade through с ростом
-    // с 0,92); «назад» — вбок, как назад из галереи (0,26 с по оставшемуся,
+    // 0 — главный, 1 — программа. Открыть — раскрытием из значка (appReveal, ниже; до 8 декабря 2026 — вбок, как
+    // раздел внутри «Настроек»); «назад» без жеста — вбок, как назад из галереи (0,26 с по оставшемуся,
     // обратно — 0,16 с; сдвиг 28 dp ≈ 30 px платы); «домой» снизу вверх — по вертикали, как уход на циферблат
     // (0,38 с, 37 dp). Вид выбирается в начале перехода (useAxis)
     Axis { id: appAx; dir: -1; shift: 28; onSettled: (at) => root.appSettled(at) }
-    property bool appAxisY: false
+    property bool appAxisY: false           // переход закрытия с эффектом жеста «домой» («Дыхание» и размытие)
+    property bool appFxSide: false          // он же вбок — для жеста «назад»: программа уходит вправо, за пальцем
+    // Открытие программы с главного экрана — «Круг с мягким краем» (выбор владельца из макетов 8 декабря 2026,
+    // docs/mockups/open-mockups.html, №4; 0,42 с): программа «разливается» из своего значка — видна внутри круга
+    // с размытым краем (Naomi.Ui Reveal), круг растёт до всего экрана; чёткой границы на экране нет. Главный под
+    // ней стоит на месте, гаснет (к 80 % хода — совсем: у «Настроек» фон прозрачный, главный сквозь них был бы
+    // виден до конца и пропадал бы скачком) и размывается (если в «Темах» размытие включено). Откуда растёт —
+    // revealAt: центр кнопки программы (HomeScreen.iconCenter); нет кнопки (открыли по шине, экран проекта) —
+    // из середины экрана. Радиус: от половины кнопки до 1,7 пути до дальнего угла (край круга — 40 % радиуса)
+    property bool appReveal: false
+    property point revealAt: Qt.point(width / 2, height / 2)
+    readonly property real revealE: appAx.progress
+    readonly property bool revealRun: appReveal && revealE > 0 && revealE < 1
+    readonly property real revealFar: Math.hypot(Math.max(revealAt.x, width - revealAt.x), Math.max(revealAt.y, height - revealAt.y))
+    readonly property real revealRadius: 35 + (1.7 * revealFar - 35) * revealE
+    readonly property bool revealBlurOn: Theme.look.homeBlur !== 0
+    // слои размытия главного для открытия готовятся, пока палец ещё лежит на кнопке (как homePrep у жестов)
+    readonly property bool openPrep: app === "" && home.pressed > 0
+    readonly property bool revealLayers: revealBlurOn && (revealRun || openPrep)
     // Переход жеста «домой» (по вертикали) — «Дыхание» с подъёмом (решение владельца 2 декабря 2026; «Карточка» и
     // прежний сдвиг убраны, выбора в «Темах» больше нет): программа тает за первую половину хода, уменьшаясь на 3 %
     // и поднимаясь на 24 точки — в ту же сторону, куда идёт палец; главный экран проявляется
-    // на месте. Палец ведёт appAx.progress (1 — программа, 0 — главный). «Назад» вбок и открытие — через Axis.
+    // на месте. Палец ведёт appAx.progress (1 — программа, 0 — главный). Жест «назад» от левого края закрывает
+    // программу тем же эффектом, только уходит она не вверх, а вправо — за пальцем (appFxSide; просьба владельца
+    // 8 декабря 2026, у всех программ). Открытие и закрытие без жеста — через Axis.
     readonly property bool homeFx: appAxisY
     readonly property real homeC: 1 - appAx.progress                       // ход закрытия
     function part(v, from, len) { return Math.max(0, Math.min(1, (v - from) / len)) }
@@ -53,25 +72,30 @@ Item {
     // трёх слоёв (обои, главный, программа) — это создание эффектов и памяти под них: 26–41 мс, 3–5 кадров стоят,
     // потом картинка догоняет палец рывком (замер 7 декабря 2026, docs/SMOOTH.md). Пока палец до порога жеста,
     // ничего не движется — замирания не видно. Без размытия (blurSet 0) слоёв нет и готовить нечего
-    readonly property bool homePrep: app !== "" && (homeTouch.active || homeDrag.active)
-    readonly property bool blurLayers: blurRun || homePrep
+    readonly property bool homePrep: app !== "" && (homeTouch.active || homeDrag.active || backCloses && backTouch.active && backTouch.flat)
+    // жест «назад» от левого края сейчас закроет саму программу (не клавиатуру, не лист и не раздел внутри неё) —
+    // тогда слои готовятся и с касания края
+    readonly property bool backCloses: app !== "" && !keyboardUp && !(appPage && appPage.backKind && appPage.backKind() !== "")
+    readonly property bool blurLayers: (blurRun || homePrep)
     readonly property real appBlur: blurRun ? blurSet[0] * part(homeOut, blurSet[1], 1 - blurSet[1]) : 0     // dp
-    readonly property real homeBlur: blurRun ? blurSet[2] * (1 - part(homeIn, blurSet[3], 1 - blurSet[3])) : 0
-    readonly property real appOpacity: !homeFx ? appAx.newAlpha
+    readonly property real homeBlur: revealRun ? 10 * revealE
+                                     : blurRun ? blurSet[2] * (1 - part(homeIn, blurSet[3], 1 - blurSet[3])) : 0
+    readonly property real appOpacity: appReveal ? part(revealE, 0, 0.1) : !homeFx ? appAx.newAlpha
                                        : blurSet[4] > 0 ? (homeOut >= 1 ? 0 : 1 - (1 - blurSet[4]) * homeOut) : 1 - homeOut
-    readonly property real appScale: homeFx ? 1 - 0.03 * homeOut : appAx.newScale
-    readonly property real appDx: homeFx ? 0 : appAx.newDelta
-    readonly property real appDy: homeFx ? -24 * homeOut : 0
-    readonly property real homeOpacity: !homeFx ? appAx.oldAlpha : blurSet[3] > 0 ? Math.min(1, homeIn * 1.4) : homeIn
+    readonly property real appScale: appReveal ? 1 : homeFx ? 1 - 0.03 * homeOut : appAx.newScale
+    readonly property real appDx: appReveal ? 0 : homeFx ? (appFxSide ? 24 * homeOut : 0) : appAx.newDelta
+    readonly property real appDy: homeFx ? (appFxSide ? 0 : -24 * homeOut) : 0
+    readonly property real homeOpacity: appReveal ? 1 - part(revealE, 0, 0.8) : !homeFx ? appAx.oldAlpha : blurSet[3] > 0 ? Math.min(1, homeIn * 1.4) : homeIn
     // При уходе с программы (и «назад», и «домой») главный экран не едет и не растёт — только проявляется: кнопка
     // «Настройки» стоит на месте, как часы и батарея в строке состояния (просьба владельца 2 декабря 2026; прежде
     // «назад» вёл его сбоку, «домой» — с 103 %). Сдвигается он только при открытии программы (appAx.forward)
-    readonly property real homeDx: !homeFx && appAx.forward ? appAx.oldDelta : 0
+    readonly property real homeDx: !appReveal && !homeFx && appAx.forward ? appAx.oldDelta : 0
     property bool hudOn: false              // HUD разработчика — включается в «Настройки» → «Система»
     property date now: new Date()
 
     // программы — отдельные процессы: «Браузер» (apps/web, docs/WEB.md)
-    readonly property var external: ["web"]
+    readonly property var external: ["web",
+    ]
     // страница открытой программы-страницы («Настройки», экран проекта) — ей жест «назад» (backKind …)
     readonly property var appPage: app === "settings" ? settingsLoader.item : app === "gallery" ? galleryLoader.item
                                  : app === "camera" ? cameraLoader.item : appLoader.item
@@ -290,6 +314,8 @@ Item {
         }
         if (name === "camera")
             cameraUsed = true
+        if (app === "" || appAx.progress === 0)   // с главного: откуда раскрывать
+            revealAt = home.iconCenter(name) ?? Qt.point(width / 2, height / 2)
         if (external.includes(name) && running[name] === undefined) {
             const pid = naomiApps.launch(name)
             if (pid < 0)
@@ -320,23 +346,29 @@ Item {
         if (app === name && appAx.atRest && appAx.progress === 0)
             startOpen()
     }
-    function useAxis(vertical, fade) {      // только с места: на ходу вид не меняется
+    // vertical — эффект жеста «домой»; side — он же, но вбок (жест «назад»)
+    // reveal — открытие раскрытием из значка (кривая спокойнее в начале, чем у Axis)
+    function useAxis(vertical, fade, side, reveal) {      // только с места: на ходу вид не меняется
         if (!appAx.atRest) return
+        appReveal = !!reveal
+        appAx.anim.easing.bezierCurve = reveal ? [0.3, 0, 0.1, 1, 1, 1] : [0.2, 0, 0, 1, 1, 1]
         appAxisY = vertical
+        appFxSide = !!vertical && !!side
         appAx.fade = !!fade
         appAx.dir = vertical ? 1 : -1
         appAx.shift = vertical ? 37 : 28
     }
     function startOpen() {
-        useAxis(false, false)
-        appAx.goTo(1, 300, false)
+        useAxis(false, false, false, true)
+        appAx.goTo(1, 420, false)
     }
-    // закрыть: «назад» — вбок, «домой» (byHome) — по вертикали
-    function closeApp(byHome) {
+    // закрыть: жестом (byHome) — с эффектом «домой», вверх или вбок (side — жест «назад»); без жеста (окно
+    // программы закрылось само) — просто вбок
+    function closeApp(byHome, side) {
         if (app === "")
             return
         setAppActive(false)
-        useAxis(!!byHome)
+        useAxis(!!byHome, false, side)
         appAx.goTo(0, byHome ? 380 : 260, true)
     }
     function appSettled(at) {
@@ -344,17 +376,17 @@ Item {
         else setAppActive(true)
     }
     // жест «домой» или «назад» с программы: палец ведёт переход (appAx), отпустили — решает Axis
-    function appGestureBegin(byHome) {
+    function appGestureBegin(side) {
         appAx.finish()                // прошлый переход ещё доезжал — доиграть сразу: новый жест — новый переход
         if (app === "" || appAx.progress < 1) return false
-        useAxis(byHome)
+        useAxis(true, false, side)
         setAppActive(false)
         appAx.dragBegin()
         return true
     }
-    function appGestureEnd(byHome, v) {
-        if (appAx.decide(v) === 0) closeApp(byHome)
-        else appAx.goTo(1, byHome ? 380 : 160, byHome)
+    function appGestureEnd(side, v) {
+        if (appAx.decide(v) === 0) closeApp(true, side)
+        else appAx.goTo(1, 380, true)
     }
 
     // часы: обновляем раз в минуту и только при включённом экране или AOD — без лишних кадров
@@ -420,7 +452,7 @@ Item {
 
     Item {   // обои главного: размываются в жесте «домой» вместе с кнопками (тем же радиусом, homeBlur)
         anchors.fill: parent
-        layer.enabled: root.blurLayers && root.blurSet[2] > 0 && (root.wallHome || root.ownWall)
+        layer.enabled: (root.blurLayers && root.blurSet[2] > 0 || root.revealLayers) && (root.wallHome || root.ownWall)
         layer.effect: MultiEffect {
             blurEnabled: true
             blurMax: 64
@@ -457,6 +489,7 @@ Item {
         }
     }
     HomeScreen {
+        id: home
         anchors.fill: parent
         // касания — только когда главный сверху: обработчики касаний слоёв не забирают касание себе целиком, и
         // касание по пустому месту экрана проекта доходило до строки программы под ним
@@ -469,7 +502,7 @@ Item {
         backdrop: aod.wallIn                     // (вторая ступень AOD: без панели «Background»)
         visible: root.homeOpacity > 0 || root.homePrep && root.blurSet[2] > 0   // слой готовится и под программой
         opacity: root.homeOpacity
-        layer.enabled: root.blurLayers && root.blurSet[2] > 0
+        layer.enabled: root.blurLayers && root.blurSet[2] > 0 || root.revealLayers
         layer.effect: MultiEffect {   // размытие — в пикселях панели: dp × плотность, не больше blurMax
             blurEnabled: true
             blurMax: 64
@@ -480,6 +513,14 @@ Item {
         onOpenScreen: (id) => root.openScreen(id)
     }
 
+    // открытие: программа видна в растущем круге с мягким краем вокруг своего значка (appReveal). Слой — свой,
+    // отдельный от слоя размытия программы (appLayer): MultiEffect добавляет слою поля под размытие (64 точки) и
+    // оставляет их после себя — на общем слое программа в раскрытии рисовалась уменьшенной (8 декабря 2026)
+    Item {
+        id: appWrap
+        anchors.fill: parent
+        layer.enabled: root.revealRun
+        layer.effect: Reveal { center: root.revealAt; radius: root.revealRadius }
     Item {
         id: appLayer
         anchors.fill: parent
@@ -523,7 +564,11 @@ Item {
             onLoaded: root.openWhenReady("gallery")
         }
         // «Камера» на экране — экран сам по таймеру не гаснет (просьба владельца 6 декабря 2026; кнопка гасит)
-        Binding { target: naomiPower; property: "keepAwake"; value: root.app === "camera" }
+        Binding {
+            target: naomiPower
+            property: "keepAwake"
+            value: root.app === "camera"
+        }
         // «Камера» (CameraPage, docs/CAMERA.md) — так же; датчик включён, только пока она на экране и экран горит
         Loader {
             id: cameraLoader
@@ -567,6 +612,7 @@ Item {
             onSurfaceDestroyed: root.removeWindow(root.app)
             onVisibleChanged: if (visible) root.setAppActive(true)
         }
+    }
     }
     // заставка, пока программа запускается и не нарисовала первый кадр (потом её нет — appLoader: в переходах окно
     // программы полупрозрачно, и надпись заставки проступала сквозь него)
@@ -645,11 +691,11 @@ Item {
             property real vy: 0       // последняя на ходу: к концу жеста Qt её обнуляет
             onActiveChanged: {
                 if (active) {
-                    on = root.appGestureBegin(true)
+                    on = root.appGestureBegin(false)
                     ty0 = centroid.scenePosition.y; vy = 0
                 } else if (on) {
                     on = false
-                    root.appGestureEnd(true, vy)
+                    root.appGestureEnd(false, vy)
                 }
             }
             onTranslationChanged: if (active && on) { vy = centroid.velocity.y; appAx.dragMove(centroid.scenePosition.y - ty0) }
@@ -664,6 +710,12 @@ Item {
         y: Theme.statusBarHeight
         width: 30; height: parent.height - Theme.statusBarHeight - 30
         visible: root.app !== "" && !root.appOwnsBack
+        // палец лёг в полосу — готовим слои размытия (homePrep, backCloses). Полоса лежит поверх содержимого
+        // программы: палец пошёл по вертикали (листают ленту от левого края) — слои не нужны, убрать сразу
+        PointHandler {
+            id: backTouch
+            readonly property bool flat: Math.abs(point.position.y - point.pressPosition.y) < 12
+        }
         DragHandler {
             target: null
             yAxis.enabled: false
@@ -677,14 +729,14 @@ Item {
                     const page = root.appPage
                     kind = root.keyboardUp ? "keyboard" : page && page.backKind ? page.backKind() : ""
                     if (kind === "page") page.backBegin()
-                    else if (kind === "") kind = root.appGestureBegin(false) ? "app" : ""
+                    else if (kind === "") kind = root.appGestureBegin(true) ? "app" : ""
                     return
                 }
                 const go = vx > 650 || (vx > -650 && dx >= 13)
                 if (kind === "keyboard") { if (go) Qt.inputMethod.hide() }
                 else if (kind === "sheet") { if (go) root.appPage.back() }
                 else if (kind === "page") root.appPage.backEnd(vx)
-                else if (kind === "app") root.appGestureEnd(false, -vx)
+                else if (kind === "app") root.appGestureEnd(true, -vx)
                 kind = ""
             }
             onTranslationChanged: {
@@ -705,6 +757,7 @@ Item {
         home: root.projectHome === null ? Math.max(0, Math.min(1, root.homeOpacity)) * (root.app === "" || !appAx.atRest || appAx.progress < 1 ? 1 : 0) : 0
         visible: !root.app.startsWith("screen:") && !root.underCutout.includes(root.app) && !root.appFull
     }
+
 
     DevHud {
         visible: root.hudOn

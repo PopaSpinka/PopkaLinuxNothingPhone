@@ -1,0 +1,76 @@
+#!/bin/bash
+# tools/desk-probe кадр.jpg [default|off|on|legacy] [кадров]
+# legacy — исходный Iris r111, default — исправленный, без настройки экономии.
+set -euo pipefail
+image=${1:?нужен снимок стола}
+mode=${2:-default}
+frames=${3:-1500}
+[[ $frames =~ ^[1-9][0-9]*$ && $frames -ge 150 && $frames -le 9000 ]]
+[[ -f "$image" ]]
+image="$(cd "$(dirname "$image")" && pwd)/$(basename "$image")"
+cd "$(dirname "$0")/.."
+phone=${NAOMI_PHONE:-$USER@nothing.local}
+remote() {
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=8 "$phone" "$@"
+}
+dev=$(remote 'for x in /sys/class/video4linux/video*/name; do
+    if [ "$(cat "$x")" = qcom-iris-encoder ]; then x=${x%/name}; echo /dev/${x##*/}; break; fi
+done')
+[[ $dev =~ ^/dev/video[0-9]+$ ]] || { echo "Не найден Iris Encoder"; exit 1; }
+ctrl=$(remote "v4l2-ctl -d $dev -l")
+opts="-C hevcprofile=0 -K 100"
+case "$mode" in
+    default) ;;
+    on) opts="$opts -C savings=1";;
+    off) opts="$opts -C savings=0";;
+    legacy) opts="-C hevcprofile=1";;
+    *) exit 1;;
+esac
+if [[ $mode == legacy ]]; then
+    [[ $ctrl != *iris_bitrate_savings* ]] || exit 1
+else
+    [[ $ctrl == *iris_bitrate_savings* && $ctrl == *force_key_frame* ]] || { echo "Нет правки 0030"; exit 1; }
+fi
+mkdir -p build/phone build/iris
+out=$(mktemp -d "build/iris/$mode.XXXXXXXX")
+echo "$out"
+cp tools/{desk-gpu.cpp,enc-probe.c} build/phone/
+tools/twin run 'cd /naomi/build && gcc -Wall -Werror -O2 -DDESK_GPU -c enc-probe.c -o dg.o && g++ -Wall -Werror -O2 -I/naomi/src/stream desk-gpu.cpp /naomi/src/stream/nv12_pack.cpp dg.o -lEGL -lGLESv2 -o dg'
+dir=$(remote 'mktemp -d /tmp/desk-gpu.XXXXXXXX')
+[[ $dir =~ ^/tmp/desk-gpu\.[a-zA-Z0-9]+$ ]]
+cleanup() {
+    remote "cd $dir && rm -f dg desk.rgba result.csv result.hevc enc-probe.log && rmdir $dir" || true
+}
+trap cleanup EXIT
+remote "cd $dir && cat >dg && chmod +x dg" <build/phone/dg
+ffmpeg -v error -i "$image" -frames:v 1 -vf scale=2560:1440,format=rgba -f rawvideo - | remote "cd $dir && cat >desk.rgba"
+remote "cd $dir && ./dg -d $dev -w 2560 -h 1440 -c hevc -n $frames -p 0 -f 75 -S -G desk.rgba -M result.csv $opts -C hevcqp=22 -C hevclevel=9 -C gop=65535 -b 60000000 -o result.hevc" 2>&1 | tee "$out/probe.log"
+for file in result.csv result.hevc; do remote "cat $dir/$file" >"$out/$file"; done
+python3 tools/desk-frames.py --frames "$frames" "$out/result.csv"
+ffprobe -v error -select_streams v:0 -show_entries frame=key_frame -of csv=p=0 "$out/result.hevc" >"$out/keys"
+ffprobe -v error -show_entries stream=profile,level,width,height,has_b_frames -of json "$out/result.hevc" >"$out/stream.json"
+python3 - "$out" "$frames" "$mode" <<'PY'
+import csv, json, pathlib, re, sys
+out = pathlib.Path(sys.argv[1])
+stream = json.loads((out / 'stream.json').read_text())['streams'][0]
+keys = [s.split(',')[0] for s in (out / 'keys').read_text().splitlines() if s.startswith(('0','1'))]
+indices = [i for i,k in enumerate(keys) if k == '1']
+print(stream, 'Ключевые кадры', indices[:12])
+if (len(keys) != int(sys.argv[2]) or stream['profile'] != 'Main'
+        or (stream['width'],stream['height'],stream['has_b_frames']) != (2560,1440,0)):
+    sys.exit('Ошибка декодирования или параметров потока')
+if sys.argv[3] != 'legacy':
+    if stream['level'] != 156:
+        sys.exit('Ожидался HEVC 5.2')
+    # The next access unit must allow a new viewer to decode without past packets.
+    with (out / 'result.hevc').open('rb') as video, (out / 'result.csv').open() as csv_file:
+        for row in csv.DictReader(csv_file):
+            i = int(row['frame'])
+            data = video.read(int(row['bytes']))
+            if i not in (0, 100):
+                continue
+            types = [(data[m.end()] >> 1) & 63 for m in re.finditer(b'\x00\x00\x01', data)]
+            print(i, 'NAL', types)
+            if i not in indices or types[:3] != [32, 33, 34] or not {19, 20}.intersection(types):
+                sys.exit('В кадре нет VPS/SPS/PPS и IDR')
+PY

@@ -1,9 +1,14 @@
 # naomi-shell — оболочка НаомиФона. QML лежит рядом с программой (qml/), правится без сборки C++.
 if(NAOMI_MAINLINE)
 add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
+    system_monitor.cpp force_quit.cpp game_library.cpp pad_keys.cpp
+    android_move.cpp android_surface.cpp outline_cut.cpp web_surface.cpp
+    desktop_screen.cpp desk_shot.cpp desk_probe.cpp sound_equalizer.cpp web_link.cpp
+    term_screen.cpp term_link.cpp term_view.cpp
     display_stats.cpp display_stats.h
     frame_meter.cpp frame_meter.h
     motion_hold.cpp motion_hold.h
+    gc_gate.cpp gc_gate.h
     beat_gate.cpp beat_gate.h
     thread_boost.cpp thread_boost.h
     power.cpp power.h
@@ -26,7 +31,7 @@ add_executable(naomi-shell main_mainline.cpp mainline_stubs.h
     shell_touch.cpp shell_touch.h)
 # камера (camera_device.cpp, docs/CAMERA.md): пакет libcamera-dev
 pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
-target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBCAMERA)
+target_link_libraries(naomi-shell PRIVATE PkgConfig::LIBCAMERA naomi-stream-service naomi-files naomi-preview)
 set_source_files_properties(camera_device.cpp PROPERTIES COMPILE_OPTIONS -std=gnu++20)   # заголовки libcamera — C++20
 # запись и показ видео (video_recorder.cpp, video_player.cpp; docs/CAMERA.md, docs/GALLERY.md): пакет ffmpeg-dev
 pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
@@ -74,6 +79,7 @@ add_executable(naomi-shell main.cpp
     outline_cut.cpp outline_cut.h
     web_surface.cpp web_surface.h
     desktop_screen.cpp desktop_screen.h
+    gc_gate.cpp gc_gate.h
     desk_shot.cpp desk_shot.h
     desk_probe.cpp desk_probe.h
     sound_equalizer.cpp sound_equalizer.h sound_spectrum.h

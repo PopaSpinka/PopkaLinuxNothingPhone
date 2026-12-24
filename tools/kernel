@@ -13,6 +13,7 @@ cd "$(dirname "$0")/.."
 PKG=linux-postmarketos-qcom-sc7280
 PHONE="${NAOMI_PHONE:-$USER@nothing.local}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$PHONE")
+. tools/phone-root
 PROJECT="$PWD"
 vm() { limactl shell nura -- bash -lc "$1"; }
 APORT='$HOME/.local/var/pmbootstrap/cache_git/pmaports/device/community/'"$PKG"
@@ -55,7 +56,11 @@ build)
         rel=\$((up + 100 + $BUMP))
         sed -i \"s/^pkgrel=.*/pkgrel=\$rel/\" APKBUILD
         echo \"собираю \$(sed -n 's/^pkgver=//p' APKBUILD)-r\$rel\"
-        pmbootstrap -y checksum $PKG >/dev/null 2>&1
+        # abuild пишет APKBUILD с правами 600, и pmbootstrap потом не может забрать его из своей песочницы
+        # («Permission denied», замечено 14 декабря 2026) — тогда забираем сами
+        pmbootstrap -y checksum $PKG >/dev/null 2>&1 \
+            || sudo sh -c \"cat \$HOME/.local/var/pmbootstrap/chroot_native/home/*/build/APKBUILD\" > APKBUILD
+        grep -q \"pkgrel=\$rel\" APKBUILD
         pmbootstrap -y build --force $PKG 2>&1 | tail -4"
     apk=$(vm "ls -t \$HOME/.local/var/pmbootstrap/packages/*/aarch64/$PKG-*-r1[0-9][0-9].apk | head -1")
     mkdir -p images
@@ -86,11 +91,7 @@ mv "$world" /etc/apk/world
 printf 'закреплено: %s=%s\n' "$2" "$3"
 INSTALL
     command="sh '$staging/install.sh' '$staging/kernel.apk' '$PKG' '$ver'"
-    if [ -n "${NAOMI_SUDO:-}" ]; then
-        printf '%s\n' "$NAOMI_SUDO" | "${SSH[@]}" "sudo -S -p '' $command"
-    else
-        ssh -t "$PHONE" "sudo $command"
-    fi
+    phone_root "$command"
     echo "поставлено $ver. Ядро сменится после перезагрузки; потом — tools/kernel status"
     ;;
 *)

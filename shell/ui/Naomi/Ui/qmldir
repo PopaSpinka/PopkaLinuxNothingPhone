@@ -12,6 +12,9 @@ Keyboard 1.0 Keyboard.qml
 KeyboardPanel 1.0 KeyboardPanel.qml
 Spring 1.0 Spring.qml
 Scroll 1.0 Scroll.qml
+ListScroll 1.0 ListScroll.qml
+RowScroll 1.0 RowScroll.qml
 Spinner 1.0 Spinner.qml
 MorphIcon 1.0 MorphIcon.qml
 EdgeBlur 1.0 EdgeBlur.qml
+Reveal 1.0 Reveal.qml

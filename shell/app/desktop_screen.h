@@ -10,6 +10,7 @@
 
 #include "stream_screen.h"
 
+#include <QImage>
 #include <QObject>
 #include <QPolygonF>
 #include <QRect>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 class QAnimationDriver;
@@ -88,6 +90,13 @@ public:
     // после кадра, с картинкой строками снизу вверх, как у GL (перевернёт поток записи; пустая — не прочли).
     // false — стол сейчас не рисуют (зрителя нет)
     bool captureNext(const QRect &pixels, std::function<void(QImage)> done);
+    // Съёмка для зонда (desk_probe.h, Film): следующие frames нарисованных кадров — уменьшенными в divisor раз, в
+    // память, каждый с мигом своего начала (мкс, steady_clock — как в трассе). takeFilm — забрать снятое и остановить
+    void film(int frames, int divisor);
+    std::vector<std::pair<qint64, QImage>> takeFilm();
+    // что стол сказал программам (новый размер окна) — отправить сейчас, не дожидаясь конца кадра стола: кадр, в
+    // котором окно меняет вид, сам занимает 10–15 мс, и браузер узнавал о новом размере на них позже (WebWindow.qml)
+    Q_INVOKABLE void flushClients();
     // сколько мс стол не рисовал: стол в покое — можно делать тяжёлое заранее (запас «Файлов», Desktop.qml)
     Q_INVOKABLE int idleMs() const;
     // контур прямоугольника с «непрерывными» углами (DeskStyle.outline, outlineTop — только верхние) для Shape: при
@@ -146,6 +155,9 @@ private:
     QMetaObject::Connection m_phoneFrames;
     void allocateTarget();   // текстура кадра и цель отрисовки под m_pixels (контекст — текущий)
     QImage readTexture(const QRect &pixels);   // часть кадра картинкой, строки снизу вверх (контекст — текущий)
+    QImage readSmall(int divisor);             // весь кадр, уменьшенный видеочипом (контекст — текущий)
+    std::vector<std::pair<qint64, QImage>> m_film;
+    int m_filmLeft = 0, m_filmDivisor = 4;
     QRect m_captureRect;                       // captureNext: что снять со следующего кадра
     std::function<void(QImage)> m_capture;
     QOpenGLContext *m_context = nullptr;

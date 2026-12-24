@@ -1,5 +1,7 @@
 #include "desktop_screen.h"
 
+#include "gc_gate.h"
+
 #include <QAbstractAnimation>
 #include <QDir>
 #include <QFocusEvent>
@@ -25,6 +27,8 @@
 #include <private/qquickitem_p.h>      // трасса: что в сцене сменилось к кадру
 #include <private/qquickwindow_p.h>
 #include <private/qsgrenderloop_p.h>   // часы анимаций Qt — у его цикла отрисовки (setClock)
+
+#include <wayland-server-core.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -509,16 +513,28 @@ bool DesktopScreen::init()
     f.setGreenBufferSize(8);
     f.setBlueBufferSize(8);
     f.setAlphaBufferSize(8);
+#ifdef NAOMI_IRIS
+    // QRhi creates another offscreen surface based on the render window.
+    // Mesa requires it to match the EGL config of our imported context.
+    f = m_window->requestedFormat();
+    f.setRenderableType(QSurfaceFormat::OpenGLES);
+    f.setVersion(3, 0);
+    m_window->setFormat(f);
+#endif
     m_context = new QOpenGLContext(this);
     m_context->setFormat(f);
     m_surface = new QOffscreenSurface(nullptr, this);
     m_surface->setFormat(f);
     m_surface->create();
+#ifdef NAOMI_IRIS
+    m_context->create();
+#else
     if (m_context->create())
         if (QOpenGLContext *high = highPriorityContext(m_context, this)) {
             delete m_context;
             m_context = high;
         }
+#endif
     if (!m_context->isValid() || !m_context->makeCurrent(m_surface)) {
         qCWarning(lcDesktop, "контекст GL для стола не создан");
         return false;
@@ -623,6 +639,57 @@ QImage DesktopScreen::readTexture(const QRect &pixels)
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(was));
     glDeleteFramebuffers(1, &fbo);
     return image;
+}
+
+// Уменьшенный кадр: видеочип сжимает его сам (blit со сглаживанием), читаем уже маленький — доли миллисекунды
+// вместо чтения 9 МБ. Строки снизу вверх; контекст — текущий
+QImage DesktopScreen::readSmall(int divisor)
+{
+    const QSize size(m_pixels.width() / divisor, m_pixels.height() / divisor);
+    if (size.isEmpty())
+        return {};
+    GLint wasRead = 0, wasDraw = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &wasRead);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &wasDraw);
+    GLuint fbo[2] = {}, small = 0;
+    glGenFramebuffers(2, fbo);
+    glGenRenderbuffers(1, &small);
+    glBindRenderbuffer(GL_RENDERBUFFER, small);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.width(), size.height());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[0]);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_texture, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1]);
+    glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, small);
+    QImage image(size, QImage::Format_RGBA8888_Premultiplied);
+    glBlitFramebuffer(0, 0, m_pixels.width(), m_pixels.height(), 0, 0, size.width(), size.height(), GL_COLOR_BUFFER_BIT,
+                      GL_LINEAR);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[1]);
+    glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(wasRead));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(wasDraw));
+    glDeleteFramebuffers(2, fbo);
+    glDeleteRenderbuffers(1, &small);
+    return image;
+}
+
+void DesktopScreen::film(int frames, int divisor)
+{
+    m_film.clear();
+    m_film.reserve(size_t(qMax(0, frames)));
+    m_filmLeft = qMax(0, frames);
+    m_filmDivisor = qBound(1, divisor, 16);
+}
+
+std::vector<std::pair<qint64, QImage>> DesktopScreen::takeFilm()
+{
+    m_filmLeft = 0;
+    return std::exchange(m_film, {});
+}
+
+void DesktopScreen::flushClients()
+{
+    if (m_compositor)
+        wl_display_flush_clients(m_compositor->display());
 }
 
 bool DesktopScreen::captureNext(const QRect &pixels, std::function<void(QImage)> done)
@@ -763,6 +830,7 @@ void DesktopScreen::render()
         stepClock();
     m_frame.stop();
     m_dirty = false;
+    GcGate::frame();   // идут кадры стола — уборку памяти JS движок не начинает (gc_gate.h)
     // Сетка кадров: следующий — через период по сетке, а не от этого кадра, — частота точная (75 к/с — 13,33 мс),
     // хоть таймер и в миллисекундах. Кадр сильно позже сетки (сцена стояла) — сетка заново от него.
     const qint64 now = steadyUs();
@@ -793,6 +861,10 @@ void DesktopScreen::render()
         captured = std::move(m_capture);
         m_capture = nullptr;
         shot = readTexture(m_captureRect);
+    }
+    if (m_filmLeft > 0 && !echo) {   // съёмка зонда: этот кадр — уменьшенным, в память (desk_probe.h, Film)
+        m_film.emplace_back(now, readSmall(m_filmDivisor));
+        --m_filmLeft;
     }
     m_context->doneCurrent();
     if (captured)

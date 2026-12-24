@@ -6,6 +6,7 @@
 // Значения — sw.pad (gamepad.conf стола), последняя игра — sw.desk.lastGame (game.conf); делает их стол (Desktop.qml,
 // «геймпад и станция»). Список — как меню «Файлов» (popover.menu НаомиОС): поверхность, рамка янтарь .25, пункты sans 14.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
@@ -17,8 +18,9 @@ Item {
     function gameOf(path) { return games.find(g => g.path === path) }
     readonly property var lastGame: gameOf(sw.desk ? sw.desk.lastGame : "")
     // выбор списка: «Ничего», «Последняя игра» (справа — какая), черта, игры
-    readonly property var options: [{ key: "", name: "Ничего", tag: "" },
-                                    { key: "last", name: "Последняя игра", tag: lastGame ? lastGame.name : "ещё не играли" },
+    readonly property var options: [{ key: "", name: Ui.Lang.t("Ничего", "Nothing"), tag: "" },
+                                    { key: "last", name: Ui.Lang.t("Последняя игра", "Last game"),
+                                      tag: lastGame ? lastGame.name : Ui.Lang.t("ещё не играли", "not played yet") },
                                     { sep: true }]
         .concat(games.map(g => ({ key: g.path, name: g.name, tag: g.label })))
     readonly property var chosen: options.find(o => !o.sep && o.key === pad.appearGame)
@@ -46,7 +48,7 @@ Item {
         id: illus
         width: 190
         spacing: 12
-        SubPlate { width: parent.width; text: "Сейчас" }
+        SubPlate { width: parent.width; text: Ui.Lang.t("Сейчас", "Now") }
         Rectangle {   // геймпад: подключён — янтарём, нет — тускло
             width: parent.width
             height: 104
@@ -67,14 +69,14 @@ Item {
         Text {
             width: parent.width
             wrapMode: Text.Wrap
-            text: page.pads.length ? page.pads.join("\n") : "не подключён"
+            text: page.pads.length ? page.pads.join("\n") : Ui.Lang.t("не подключён", "not connected")
             font.family: DeskStyle.sans
             font.pixelSize: 14
             color: page.pads.length ? DeskStyle.text : DeskStyle.muted
         }
         Hint {
             width: parent.width
-            text: "станция включает геймпад, когда его берут, и выключает, когда ставят"
+            text: Ui.Lang.t("станция включает геймпад, когда его берут, и выключает, когда ставят", "the station turns the gamepad on when it is picked up and off when it is put back")
         }
     }
 
@@ -82,12 +84,12 @@ Item {
         id: sets
         x: 218
         width: page.width - x
-        Label { id: appearLabel; height: 30; verticalAlignment: Text.AlignVCenter; text: "КОГДА ГЕЙМПАД ПОЯВИЛСЯ" }
+        Label { id: appearLabel; height: 30; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("КОГДА ГЕЙМПАД ПОЯВИЛСЯ", "WHEN THE GAMEPAD APPEARS") }
         NButton {   // поле списка: что выбрано; справа — система или какая «последняя», уголок
             id: field
             width: sets.width
             tone: page.pad.appearGame === "" ? "off" : "on"
-            text: page.chosen ? page.chosen.name : "Игры нет в списке"
+            text: page.chosen ? page.chosen.name : Ui.Lang.t("Игры нет в списке", "Game not in the list")
             onClicked: drop.visible = !drop.visible
             Text {
                 anchors.right: parent.right
@@ -112,22 +114,22 @@ Item {
             width: sets.width
             topPadding: 9; bottomPadding: 12
             color: page.chosenGone ? DeskStyle.amber : DeskStyle.dim
-            text: page.chosenGone ? "выбранной игры больше нет в ~/Games — геймпад появился, ничего не будет"
-                : page.pad.appearGame === "" ? "взяли геймпад — ничего не происходит"
-                : (page.pad.appearGame === "last" ? "взяли геймпад — запускается игра, в которую играли последней. "
-                                                   : "взяли геймпад — игра запускается сама. ")
-                  + "Идёт уже другая — она остаётся и показывается"
+            text: page.chosenGone ? Ui.Lang.t("выбранной игры больше нет в ~/Games — геймпад появился, ничего не будет", "the chosen game is no longer in ~/Games — when the gamepad appears, nothing happens")
+                : page.pad.appearGame === "" ? Ui.Lang.t("взяли геймпад — ничего не происходит", "gamepad picked up — nothing happens")
+                : (page.pad.appearGame === "last" ? Ui.Lang.t("взяли геймпад — запускается игра, в которую играли последней. ", "gamepad picked up — the last played game starts. ")
+                                                   : Ui.Lang.t("взяли геймпад — игра запускается сама. ", "gamepad picked up — the game starts on its own. "))
+                  + Ui.Lang.t("Идёт уже другая — она остаётся и показывается", "If another one is already running, it stays and comes to the front")
         }
         Line { width: sets.width }
-        Label { height: 42; verticalAlignment: Text.AlignVCenter; text: "КОГДА ГЕЙМПАД ПРОПАЛ" }
+        Label { height: 42; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("КОГДА ГЕЙМПАД ПРОПАЛ", "WHEN THE GAMEPAD IS GONE") }
         Row {
             spacing: 6
             Seg {
-                width: (sets.width - 6) / 2; text: "Ничего"
+                width: (sets.width - 6) / 2; text: Ui.Lang.t("Ничего", "Nothing")
                 tone: page.pad.goneClose ? "off" : "on"; onClicked: page.pad.goneClose = false
             }
             Seg {
-                width: (sets.width - 6) / 2; text: "Закрыть игру"
+                width: (sets.width - 6) / 2; text: Ui.Lang.t("Закрыть игру", "Close the game")
                 tone: page.pad.goneClose ? "on" : "off"; onClicked: page.pad.goneClose = true
             }
         }
@@ -135,8 +137,8 @@ Item {
             width: sets.width
             topPadding: 9
             text: page.pad.goneClose
-                  ? "геймпада нет 3 с — идущая игра закрывается. Сохранения игры (батарейка картриджа, карта памяти PS1) пишутся, прохождение без них — нет"
-                  : "поставили геймпад — игра идёт дальше"
+                  ? Ui.Lang.t("геймпада нет 3 с — идущая игра закрывается. Сохранения игры (батарейка картриджа, карта памяти PS1) пишутся, прохождение без них — нет", "gamepad gone for 3 s — the running game closes. In-game saves (cartridge battery, PS1 memory card) are written; progress without them is not")
+                  : Ui.Lang.t("поставили геймпад — игра идёт дальше", "gamepad put back — the game keeps running")
         }
     }
 

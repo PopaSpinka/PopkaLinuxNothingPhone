@@ -16,6 +16,10 @@
 //   Web(команда)             команда «Браузеру» стола — строка JSON, как у стола (web_link.h: navigate, new-tab, close…;
 //                            пустая — ничего не слать); ответ — вкладки сейчас: JSON {connected, active, tabs[id,
 //                            url, title, loading]}. Сценарию — открыть нужную страницу и дождаться загрузки
+//   Film(папка, кадров, во сколько раз меньше)  съёмка: следующие нарисованные кадры стола — уменьшенными, в память
+//                            (кадр дорожает на доли мс); Film("", 0, 0) — остановить и записать в ту папку файлы
+//                            «мкс.jpg» (мкс — начало кадра, те же часы, что в трассе); ответ — сколько кадров.
+//                            Что видно глазу в переходе, кадр за кадром (tools/desk-dock)
 // Тот же сервис, что у проверочной мыши (org.naomi.DeskTest /input, shell/stream/desk_test_input.h).
 //
 // ProbedApp — приложение оболочки: пока трасса кадров стола включена, каждое событие потока интерфейса дольше 4 мс —
@@ -44,10 +48,12 @@ public slots:
     Q_SCRIPTABLE int Sample(const QString &path);
     Q_SCRIPTABLE QString Gc();
     Q_SCRIPTABLE QString Web(const QString &command);
+    Q_SCRIPTABLE int Film(const QString &dir, int frames, int divisor);
 
 private:
     DesktopScreen *m_desk;
     WebLink *m_web;
+    QString m_filmDir;
 };
 
 class ProbedApp : public QGuiApplication

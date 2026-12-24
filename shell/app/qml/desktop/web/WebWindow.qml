@@ -32,13 +32,34 @@ Item {
     signal downloadActivated(var info)
 
     readonly property real k: 1.5         // пикселей кадра в точке стола
-    readonly property bool fullscreen: naomiWeb.fullscreen
+    readonly property bool fullscreen: deskWeb.fullscreen
     readonly property bool barShown: !panelMode && !fullscreen
     readonly property real barH: barShown ? DeskStyle.webBarH : 0
     readonly property rect frame: fullscreen ? Qt.rect(0, -area.y, area.width, area.height + area.y)
                                 : panelMode || maximized ? Qt.rect(0, 0, area.width, area.height) : box
     readonly property real e: fullscreen ? 0 : DeskStyle.corner(width, height)
-    x: frame.x; y: frame.y; width: frame.width; height: frame.height
+    // Пока окно тянут или растягивают, его место — четыре числа (live…), а не рамка box. Рамка — значение-прямоугольник:
+    // каждое её чтение из JS оставляет в движке «ссылку», подписанную на «рамка сменилась», до ближайшей уборки
+    // памяти. Рамка менялась на каждом шаге мыши и читалась привязками x, y, width, height — подписок набегало по
+    // пять на шаг, и оповещение обходило их все: шаг мыши дорожал с 0,6 до 4,3 мс за 90 с движения
+    // (docs/DESKTOP.md, «Шаг мыши дорожал по ходу движения»). Числа ссылок не оставляют.
+    property bool live: false
+    property real liveX: 0
+    property real liveY: 0
+    property real liveW: 0
+    property real liveH: 0
+    function liveStart() { liveX = box.x; liveY = box.y; liveW = box.width; liveH = box.height; live = true }
+    function liveEnd() {
+        if (!live)
+            return
+        box = Qt.rect(liveX, liveY, liveW, liveH)
+        live = false
+    }
+    readonly property real pixelScale: typeof naomiDesk !== "undefined" && naomiDesk.pixelScale > 0 ? naomiDesk.pixelScale : 1
+    x: live ? liveX : frame.x
+    y: live ? liveY : frame.y
+    width: live ? liveW : frame.width
+    height: live ? liveH : frame.height
 
     function activate() { activated() }
     // для стола — как у окон «Файлов»: перетаскивание файлов в браузер не принимаем
@@ -56,11 +77,79 @@ Item {
 
     // ---------- размер страницы → браузеру ----------
     readonly property size pagePixels: Qt.size(Math.round(width * k), Math.round((height - barH) * k))
-    onPagePixelsChanged: fitLater.restart()
-    Timer { id: fitLater; interval: 0; onTriggered: win.fit() }
+    onPagePixelsChanged: {
+        if (!live && page.surface && visible)
+            hold()
+        Qt.callLater(win.fit)   // ширина и высота меняются по очереди — браузеру один размер, но в этом же проходе
+    }
+
+    // ---------- смена вида без мусора ----------
+    // Окно сменило размер скачком («в панель» и обратно, во весь стол, видео на весь экран). Страница перестраивается
+    // не сразу (YouTube — 0,4 с), и раньше всё это время в окне нового вида лежал её кадр прежнего размера: пустая
+    // полоса справа, потом растянутый кадр, потом настоящий. Теперь прежний кадр придержан (bufferLocked) и растянут
+    // по ширине на новое место, а сменяется настоящим одним кадром стола — когда браузер сказал, что страница
+    // нарисована в новом размере (deskWeb.pageResized), и прислал кадр. Замер — tools/desk-dock (docs/DESKTOP.md,
+    // «Переход браузера в панель»). Пока окно тянут за край (live), этого нет: там размер идёт следом за мышью.
+    property bool holding: false
+    property size heldPixels                 // размер прежнего кадра
+    property bool holdArmed: false           // браузер сказал «нарисована» — ждём её кадр (или 30 мс: он уже здесь)
+    function hold() {
+        const now = page.surface.destinationSize
+        if (!holding) {
+            if (now.width <= 0 || now.height <= 0 || (now.width === pagePixels.width && now.height === pagePixels.height))
+                return
+            heldPixels = now
+            page.bufferLocked = true
+            ghostFade.stop()
+            ghost.opacity = 1
+            holding = true
+            deskWeb.mark("окно: прежний кадр придержан")
+        }
+        holdArmed = false
+        holdSoon.stop()
+        holdLimit.restart()
+    }
+    function release() {
+        if (!holding)
+            return
+        holdLimit.stop()
+        holdSoon.stop()
+        holdArmed = false
+        ghostFade.restart()   // до holding = false: картинка остаётся на виду и замирает
+        holding = false
+        page.bufferLocked = false
+        deskWeb.mark("окно: настоящий кадр")
+    }
+    // знака нет (страница без скриптов, зависла); YouTube с видео на весь экран перестраивается 0,7–0,9 с
+    Timer { id: holdLimit; interval: 1200; onTriggered: win.release() }
+    Timer { id: holdSoon; onTriggered: win.release() }
+    Connections {
+        target: deskWeb
+        enabled: win.holding
+        function onPageResized(step) {
+            if (step === 2) {            // кадр с новой раскладкой принят к показу: он следующий или уже пришёл
+                win.holdArmed = true
+                holdSoon.interval = 30
+                holdSoon.restart()
+            } else if (!win.holdArmed) { // разложена, кадр ушёл на отрисовку; главного знака может и не быть
+                holdSoon.interval = 200
+                holdSoon.restart()
+            }
+        }
+    }
+    Connections {
+        target: win.holding ? page.surface : null
+        function onRedraw() {
+            const now = page.surface.destinationSize
+            if (win.holdArmed && now.width === win.pagePixels.width && now.height === win.pagePixels.height)
+                win.release()
+        }
+    }
     function fit() {   // браузер перезапускается (стол сменил масштаб) — старого окна уже нет, а таймер успел: мимо
         if (toplevel && toplevel.sendFullscreen && pagePixels.width > 0 && pagePixels.height > 0)
             toplevel.sendFullscreen(pagePixels)
+        if (holding && typeof naomiDesk !== "undefined" && naomiDesk.flushClients)
+            naomiDesk.flushClients()   // сейчас, а не после кадра стола: страница начинает перестраиваться раньше
     }
     onToplevelChanged: fit()
 
@@ -90,14 +179,32 @@ Item {
             pixel: win.k / naomiDesk.scale
             shellSurface: win.xdgSurface
             moveItem: Item {}
-            width: surface ? surface.destinationSize.width : 0
-            height: surface ? surface.destinationSize.height : 0
+            width: win.holding ? win.pagePixels.width : surface ? surface.destinationSize.width : 0
+            height: win.holding ? win.pagePixels.height : surface ? surface.destinationSize.height : 0
+            // прежний кадр — по ширине нового места (страницы и раскладываются по ширине), от верхнего левого угла
+            picture: win.holding ? Qt.rect(0, 0, win.pagePixels.width,
+                                           win.heldPixels.height * win.pagePixels.width / win.heldPixels.width)
+                                 : Qt.rect(0, 0, 0, 0)
             scale: 1 / win.k
             transformOrigin: Item.TopLeft
             onSurfaceDestroyed: win.closed()
             // форма курсора над страницей — та, что поставила страница (текст, ссылка, «занято»): браузер говорит её
-            // столу (naomiWeb.cursorShape); стол — зрителю, курсор рисует он (docs/DESKTOP.md, «Курсор»)
-            HoverHandler { cursorShape: naomiWeb.cursorShape }
+            // столу (deskWeb.cursorShape); стол — зрителю, курсор рисует он (docs/DESKTOP.md, «Курсор»)
+            HoverHandler { cursorShape: deskWeb.cursorShape }
+        }
+        // Прежний кадр на новом месте — отдельной картинкой поверх страницы: пока страница перестраивается, видна
+        // только она (страница под ней спрятана); пришёл настоящий кадр — картинка замирает и тает за 0,14 с, а под
+        // ней уже живая страница. Без неё смена была бы скачком, а YouTube перестраивается в два приёма (сначала в
+        // прежней раскладке с пустой полосой справа, через 80 мс — в новой) — растворение прячет и это
+        ShaderEffectSource {
+            id: ghost
+            anchors.fill: parent
+            visible: win.holding || ghostFade.running
+            sourceItem: visible ? page : null
+            hideSource: win.holding
+            live: win.holding
+            textureSize: Qt.size(Math.round(width * win.pixelScale), Math.round(height * win.pixelScale))
+            NumberAnimation { id: ghostFade; target: ghost; property: "opacity"; from: 1; to: 0; duration: 140 }
         }
     }
 
@@ -117,31 +224,47 @@ Item {
         MouseArea {
             anchors.fill: parent
             cursorShape: pressed && dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor   // окно едет — «тащу»
-            property point start
-            property rect from
+            // где нажали и где тогда было окно — числами (см. live выше)
+            property real startX: 0
+            property real startY: 0
+            property real fromX: 0
+            property real fromY: 0
             property bool dragging: false
+            function grab(p) { startX = p.x; startY = p.y; fromX = win.box.x; fromY = win.box.y }
+            function drop() {
+                if (!dragging)
+                    return
+                dragging = false
+                win.liveEnd()
+                win.saveRequested()
+            }
             onPressed: (m) => {
                 win.activate()
-                start = mapToItem(win.area, m.x, m.y)
-                from = win.box
+                grab(mapToItem(win.area, m.x, m.y))
                 dragging = !win.maximized
+                if (dragging)
+                    win.liveStart()
             }
             onPositionChanged: (m) => {
                 const p = mapToItem(win.area, m.x, m.y)
                 if (!dragging) {
-                    if (Math.hypot(p.x - start.x, p.y - start.y) < 5)
+                    if (Math.hypot(p.x - startX, p.y - startY) < 5)
                         return
                     // развёрнутое: вернуть прежний размер под курсором — та же доля ширины, тот же отступ сверху
-                    const fx = start.x / win.area.width
-                    win.box = Qt.rect(p.x - fx * from.width, p.y - start.y, from.width, from.height)
+                    const fx = startX / win.area.width, b = win.box
+                    win.box = Qt.rect(p.x - fx * b.width, p.y - startY, b.width, b.height)
                     win.maximized = false
-                    from = win.box
-                    start = p
+                    grab(p)
+                    win.liveStart()
                     dragging = true
                 }
-                win.box = Qt.rect(from.x + p.x - start.x, Math.max(0, from.y + p.y - start.y), from.width, from.height)
+                // на целые пиксели кадра: окно между пикселями пересчитывается в каждом кадре заново
+                const s = win.pixelScale
+                win.liveX = Math.round((fromX + p.x - startX) * s) / s
+                win.liveY = Math.max(0, Math.round((fromY + p.y - startY) * s) / s)
             }
-            onReleased: if (dragging) win.saveRequested()
+            onReleased: drop()
+            onCanceled: drop()
             onDoubleClicked: {
                 win.maximized = !win.maximized
                 win.saveRequested()
@@ -195,7 +318,7 @@ Item {
             line: 1.5
             onClicked: (mods) => {
                 if (mods & Qt.ShiftModifier)
-                    naomiWeb.send({ type: "quit" })
+                    deskWeb.send({ type: "quit" })
                 else
                     win.minimized = true
             }
@@ -220,29 +343,44 @@ Item {
     component Edge: EdgeGrip {
         inner: 0
         visible: win.barShown && !win.maximized
-        property point start
-        property rect from
+        // где нажали и какой тогда была рамка — числами (см. live у окна)
+        property real startX: 0
+        property real startY: 0
+        property real fromX: 0
+        property real fromY: 0
+        property real fromW: 0
+        property real fromH: 0
+        function drop() {
+            if (!win.live)
+                return
+            win.liveEnd()
+            win.saveRequested()
+        }
         onPressed: (m) => {
             win.activate()
-            start = mapToItem(win.area, m.x, m.y)
-            from = win.box
+            const p = mapToItem(win.area, m.x, m.y), b = win.box
+            startX = p.x; startY = p.y
+            fromX = b.x; fromY = b.y; fromW = b.width; fromH = b.height
+            win.liveStart()
         }
         onPositionChanged: (m) => {
-            if (!pressed)
+            if (!pressed || !win.live)
                 return
-            const p = mapToItem(win.area, m.x, m.y), dx = p.x - start.x, dy = p.y - start.y
-            let x = from.x, y = from.y, w = from.width, h = from.height
-            if (pull.x > 0) w = Math.max(DeskStyle.webMin.width, from.width + dx)
-            if (pull.x < 0) { w = Math.max(DeskStyle.webMin.width, from.width - dx); x = from.x + from.width - w }
-            if (pull.y > 0) h = Math.max(DeskStyle.webMin.height, from.height + dy)
+            const p = mapToItem(win.area, m.x, m.y), dx = p.x - startX, dy = p.y - startY
+            const minW = DeskStyle.webMin.width, minH = DeskStyle.webMin.height
+            let x = fromX, y = fromY, w = fromW, h = fromH
+            if (pull.x > 0) w = Math.max(minW, fromW + dx)
+            if (pull.x < 0) { w = Math.max(minW, fromW - dx); x = fromX + fromW - w }
+            if (pull.y > 0) h = Math.max(minH, fromH + dy)
             if (pull.y < 0) {
-                h = Math.max(DeskStyle.webMin.height, from.height - dy)
-                y = Math.max(0, from.y + from.height - h)
-                h = from.y + from.height - y
+                h = Math.max(minH, fromH - dy)
+                y = Math.max(0, fromY + fromH - h)
+                h = fromY + fromH - y
             }
-            win.box = Qt.rect(x, y, w, h)
+            win.liveX = x; win.liveY = y; win.liveW = w; win.liveH = h
         }
-        onReleased: win.saveRequested()
+        onReleased: drop()
+        onCanceled: drop()
     }
     Edge { id: edgeL; sx: -1 }
     Edge { id: edgeR; sx: 1 }

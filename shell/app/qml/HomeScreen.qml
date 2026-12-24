@@ -1,4 +1,4 @@
-// Главный экран — ряд из четырёх круглых кнопок программ внизу (макет №5 «Ряд кругов», выбор владельца 7 декабря
+// Главный экран — ряд из четырёх круглых кнопок программ внизу (пятая и дальше — вторым рядом над ним) (макет №5 «Ряд кругов», выбор владельца 7 декабря
 // 2026; до того — список строк по образцу приложения Tesla). Сверху — часы и погода (WeatherPanel; 7 декабря 2026, выбор владельца из макетов). Касание кнопки открывает программу; когда палец отпущен, кнопка тускнеет
 // вместе с началом перехода (TapFlash; просьба владельца 2 декабря 2026), при нажатии — ничего.
 // Проект студии NaomiPhone загружен (screen — его главный экран, ShellView) — вместо списка его слои (Naomi.Screens):
@@ -26,8 +26,18 @@ Item {
         { app: "camera",   title: Lang.t("Камера", "Camera"),      sub: "",            icon: "photo_camera" },
         { app: "gallery",  title: Lang.t("Галерея", "Gallery"),    sub: "",            icon: "photo_library" },
         { app: "web",      title: Lang.t("Браузер", "Browser"),    sub: "",            icon: "language" },
-        { app: "settings", title: Lang.t("Настройки", "Settings"), sub: "",            icon: "settings" }
+        { app: "settings", title: Lang.t("Настройки", "Settings"), sub: "",            icon: "settings" },
     ]
+
+    // палец лежит на кнопке программы — оболочка заранее готовит слои перехода открытия (ShellView, openPrep)
+    property int pressed: 0
+    // центр кнопки программы на экране — из неё программа раскрывается; null — такой кнопки нет (экран проекта)
+    function iconCenter(app) {
+        const i = apps.findIndex(a => a.app === app)
+        if (i < 0 || screen !== null) return null
+        return Qt.point(Theme.margin + (i % 4) * (dock.d + dock.gap) + dock.d / 2 + shiftX,
+                        dock.y + dock.height - dock.rowH - Math.floor(i / 4) * (dock.rowH + dock.rowGap) + dock.d / 2 + shiftY)
+    }
 
     Rectangle { anchors.fill: parent; color: root.glass }
 
@@ -96,7 +106,10 @@ Item {
                     font.family: Theme.term; font.pixelSize: 10; font.letterSpacing: 1
                     color: Theme.muted
                 }
-                TapHandler { onTapped: { flash.go(); root.open(btn.modelData.app) } }
+                TapHandler {
+                    onPressedChanged: root.pressed += pressed ? 1 : -1
+                    onTapped: { flash.go(); root.open(btn.modelData.app) }
+                }
             }
         }
     }

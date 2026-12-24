@@ -1,0 +1,54 @@
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -638,12 +638,50 @@
+ 	return ret;
+ }
+ 
++/*
++ * During DEC_CMD_STOP all input buffers may have been dequeued while
++ * the compositor still owns every capture buffer. The firmware still
++ * has pictures to return. Chromium waits for POLLIN on a separate
++ * thread and stops polling permanently on a lone POLLERR.
++ *
++ * Keep the normal m2m wait queues registered during this gap. Returning
++ * a capture buffer lets the decoder complete it and wake the poller.
++ * Never hide a queue error, STREAMOFF, or a completed drain.
++ */
++static __poll_t iris_poll(struct file *file, struct poll_table_struct *wait)
++{
++	struct iris_inst *inst = iris_get_inst(file);
++	struct v4l2_m2m_ctx *ctx = inst->m2m_ctx;
++	struct vb2_queue *src = v4l2_m2m_get_src_vq(ctx);
++	struct vb2_queue *dst = v4l2_m2m_get_dst_vq(ctx);
++	__poll_t mask;
++
++	if (inst->domain != DECODER)
++		return v4l2_m2m_fop_poll(file, wait);
++
++	mutex_lock(&inst->ctx_q_lock);
++	mask = v4l2_m2m_poll(file, ctx, wait);
++	if (mask == EPOLLERR && vb2_is_streaming(src) && vb2_is_streaming(dst) &&
++	    !src->error && !dst->error && !dst->last_buffer_dequeued &&
++	    list_empty(&src->queued_list) && list_empty(&dst->queued_list)) {
++		mutex_lock(&inst->lock);
++		if (inst->state == IRIS_INST_STREAMING &&
++		    (inst->sub_state & IRIS_INST_SUB_DRAIN) &&
++		    !(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST))
++			mask = 0;
++		mutex_unlock(&inst->lock);
++	}
++	mutex_unlock(&inst->ctx_q_lock);
++
++	return mask;
++}
++
+ static const struct v4l2_file_operations iris_v4l2_file_ops = {
+ 	.owner                          = THIS_MODULE,
+ 	.open                           = iris_open,
+ 	.release                        = iris_close,
+ 	.unlocked_ioctl                 = video_ioctl2,
+-	.poll                           = v4l2_m2m_fop_poll,
++	.poll                           = iris_poll,
+ 	.mmap                           = v4l2_m2m_fop_mmap,
+ };
+ 

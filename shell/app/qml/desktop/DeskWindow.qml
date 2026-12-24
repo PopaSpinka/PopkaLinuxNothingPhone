@@ -76,6 +76,10 @@ Item {
     Behavior on scale { NumberAnimation { duration: win.shown && !win.minimized ? 180 : 140; easing.type: Easing.OutCubic } }
     onOpacityChanged: if (closing && opacity === 0) closed()
 
+    // пикселей кадра в точке стола (на телефоне стола нет — 1)
+    readonly property real pixelScale: typeof naomiDesk !== "undefined" && naomiDesk && naomiDesk.pixelScale > 0
+                                       ? naomiDesk.pixelScale : 1
+
     // ---------- фон: контур окна ----------
     Shape {
         preferredRendererType: Shape.CurveRenderer
@@ -100,8 +104,14 @@ Item {
             onPositionChanged: (m) => {
                 if (win.maximized)
                     return
-                win.x += m.x - from.x
-                win.y = Math.max(0, win.y + m.y - from.y)
+                // Место — на целый пиксель кадра (в точке стола их дробное число: 1,28 или 1,6). На дробном месте
+                // картинка всего окна в кадре пересчитывается заново, и кодер сжимает такой кадр как новый: при
+                // мыши Малинки каждый 6–9-й кадр выходил в 300–480 КБ вместо 60 и опаздывал (docs/DESKTOP.md,
+                // «Окно на целых пикселях», 14 декабря 2026). Недоезд до мыши — меньше пикселя, не копится:
+                // сдвиг считается от места мыши в самом окне
+                const s = win.pixelScale
+                win.x = Math.round((win.x + m.x - from.x) * s) / s
+                win.y = Math.max(0, Math.round((win.y + m.y - from.y) * s) / s)
             }
             onDoubleClicked: if (!win.tool) win.toggleMaximize()
         }

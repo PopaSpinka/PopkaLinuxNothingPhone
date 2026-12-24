@@ -48,6 +48,9 @@ public:
     int cursorShape() const { return m_cursorShape; }
 
     Q_INVOKABLE void send(const QVariantMap &message);
+    // отметка в трассе кадров стола, если та включена («w,мкс,текст»): окно браузера — когда придержало и когда
+    // сменило кадр страницы (tools/desk-dock)
+    Q_INVOKABLE void mark(const QString &text);
     // Выключатель трансляции (StreamService::enabled) и есть ли зритель (connected). Стол без зрителя не виден никому
     // (docs/WEB.md, «Без зрителя»): зритель ушёл сам — видео и звук сразу на паузу (как с наушниками), через
     // NAOMI_WEB_FREEZE_S секунд (120) — заморозка; трансляцию выключили — заморозка сразу. Заморозка: страницы
@@ -66,6 +69,9 @@ signals:
     void downloadsChanged();
     void fullscreenChanged();
     void cursorShapeChanged();
+    // открытая страница перестроилась под новый размер окна: step 1 — разложена, кадр отдан на отрисовку
+    // (scripts/resized.js); 2 — кадр с новой раскладкой принят к показу (Page.qml) — WebWindow.qml снимает прежний кадр
+    void pageResized(int step);
     void contextMenu(int tab);
     void fieldRequested(const QVariant &text);   // строка адреса: текст или undefined — адрес открытой вкладки
 

@@ -1,5 +1,5 @@
 // Меню под буквой N — как system_popover_draw в bcdesk: «01 NAOMIOS» с четырьмя кнопками (закрыть принудительно,
-// настройки, перезагрузить, закрыть сессию) и «02 APP» — плитки программ: GAME, WEB, FILES, ANDROID, TERMINAL, CLAUDE (плиток
+// настройки, перезагрузить, закрыть сессию) и «02 APP» — плитки программ: GAME, WEB, FILES, TERMINAL (плиток
 // двух плиток НаомиОС здесь нет — убраны по просьбе пользователя 21 ноября 2026). Черта снизу плитки — окна
 // открыты, вполсилы — свёрнуты (как app_tile). WEB — браузер стола (docs/WEB.md), FILES — «Файлы», шестерёнка — «Настройки» стола, «перезагрузить» телефон — как в НаомиОС, со второго нажатия (первое красит
 // кнопку красным и ждёт 4 с, SYS_CONFIRM_MS), и «закрыть сессию» — выйти из дока, как плиткой «трансляция» в шторке
@@ -15,6 +15,7 @@
 //   TERMINAL (docs/TERMINAL.md) — «Терминал» стола; черта снизу — окно на виду, вполсилы — свёрнуто, как у FILES.
 //   CLAUDE (docs/CLAUDE.md) — Claude Desktop для Linux; черта — так же.
 import QtQuick
+import Naomi.Ui as Ui
 
 Item {
     id: menu
@@ -162,9 +163,9 @@ Item {
     // ---------- 02 APP ----------
     readonly property var tiles: [
         { label: "GAME", glyph: "gamepad", game: true }, { label: "WEB", glyph: "globe", web: true },
-        { label: "FILES", glyph: "folder", files: true }, { label: "ANDROID", glyph: "android", android: true },
-        { label: "TERMINAL", glyph: "term", term: true }, { label: "CLAUDE", glyph: "claude", claude: true }]
-    readonly property int perRow: 5   // APP_TILES_PER_ROW
+        { label: "FILES", glyph: "folder", files: true },
+        { label: "TERMINAL", glyph: "term", term: true }]
+    readonly property int perRow: 4   // APP_TILES_PER_ROW
     readonly property int tileS: Math.floor((innerW - (perRow - 1) * DeskStyle.tileGap) / perRow)
     readonly property int tileRows: Math.ceil(tiles.length / perRow)
     // черта под ANDROID: окно Android на виду — 1, только свёрнутые или запускается — 0,5
@@ -414,7 +415,7 @@ Item {
             width: menu.innerW
             num: "03"; title: "ANDROID"
             // Android включается (первое приложение после запуска оболочки, ~10–20 с) — видно, что ждём
-            value: menu.androidState === "starting" ? "ВКЛЮЧАЕТСЯ" : ""
+            value: menu.androidState === "starting" ? Ui.Lang.t("ВКЛЮЧАЕТСЯ", "STARTING") : ""
             valueColor: DeskStyle.muted
             note: menu.androidApps.length ? String(menu.androidApps.length) : ""
             reserve: androidModule.buttonsW
@@ -432,7 +433,8 @@ Item {
             y: DeskStyle.padY + menu.icon + 10 + 2
             width: menu.innerW
             wrapMode: Text.WordWrap
-            text: naomiAndroid.installed ? "приложений пока нет — поставь их в google play" : "android не настроен"
+            text: naomiAndroid.installed ? Ui.Lang.t("приложений пока нет — поставь их в google play", "no apps yet — install them from google play")
+                                        : Ui.Lang.t("android не настроен", "android is not set up")
             font.family: DeskStyle.mono
             font.pixelSize: 12   // N_META − 0,5 (размер у Qt целый)
             color: DeskStyle.muted
@@ -479,7 +481,7 @@ Item {
             y: DeskStyle.padY + menu.icon + 10 + 2
             width: menu.innerW
             wrapMode: Text.WordWrap
-            text: "игр пока нет — положи их в папку games/nes, появятся сами"
+            text: Ui.Lang.t("игр пока нет — положи их в папку games/nes, появятся сами", "no games yet — put them in the games/nes folder, they show up on their own")
             font.family: DeskStyle.mono
             font.pixelSize: 12
             color: DeskStyle.muted
@@ -519,7 +521,7 @@ Item {
         if (!(kb > 0))
             return ""
         const mb = kb / 1024
-        return mb < 1000 ? Math.max(1, Math.round(mb)) + " МБ" : (mb / 1024).toFixed(1).replace(".", ",") + " ГБ"
+        return mb < 1000 ? Math.max(1, Math.round(mb)) + Ui.Lang.t(" МБ", " MB") : Ui.Lang.num(mb / 1024, 1) + Ui.Lang.t(" ГБ", " GB")
     }
     DeskModule {
         id: forceModule
@@ -539,8 +541,8 @@ Item {
             font.pixelSize: 12
             font.letterSpacing: 11.5 * 0.08
         }
-        PlateCaps { id: allCaps; text: "ВСЕ" }
-        PlateCaps { id: killCaps; text: "ЗАКРЫТЬ" }
+        PlateCaps { id: allCaps; text: Ui.Lang.t("ВСЕ", "ALL") }
+        PlateCaps { id: killCaps; text: Ui.Lang.t("ЗАКРЫТЬ", "QUIT") }
         readonly property real allW: Math.ceil(allCaps.implicitWidth) + 2 * 12 + 3
         readonly property real killW: Math.ceil(killCaps.implicitWidth) + 2 * 12 + 3
         readonly property real btnH: DeskStyle.plateH + 6
@@ -582,7 +584,7 @@ Item {
             x: DeskStyle.padX
             y: forceModule.listY + 6
             width: menu.innerW
-            text: "открытых программ нет"
+            text: Ui.Lang.t("открытых программ нет", "no open programs")
             font.family: DeskStyle.mono
             font.pixelSize: 12
             color: DeskStyle.muted
@@ -637,7 +639,7 @@ Item {
                     x: frow.memLeft - implicitWidth
                     height: frow.hh
                     verticalAlignment: Text.AlignVCenter
-                    text: "не отвечает"
+                    text: Ui.Lang.t("не отвечает", "not responding")
                     font.family: DeskStyle.mono
                     font.pixelSize: 12
                     font.letterSpacing: 12 * 0.04

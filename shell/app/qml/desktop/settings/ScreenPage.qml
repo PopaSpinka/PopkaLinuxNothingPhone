@@ -1,10 +1,11 @@
 // «Настройки» → «Экран» (макет, выбранный пользователем 17 ноября 2026): 01 размер — сколько точек на столе (крупнее
 // или больше места), рядом монитор приставки и окно «Файлов» в настоящих долях; 02 резкость — сколько пикселей рисует
-// телефон (доля ширины монитора), лупа и замеры 15 ноября; 03 монитор — частота из его режимов, разрешение — родное.
+// телефон (доля ширины монитора), лупа и замеры 14 декабря (Nothing Phone (1)); 03 монитор — частота из его режимов, разрешение — родное.
 // Ведёт приставка (сообщение Screen): размер стола — новым DeskSize (масштаб сменился — браузер перезапустится),
 // частоту — сменой режима монитора.
 import QtQuick
 import ".."
+import Naomi.Ui as Ui
 
 Item {
     id: page
@@ -15,6 +16,11 @@ Item {
     readonly property var meas: sw.measured[frame[0]]
     readonly property int hzOn: sw.rates.reduce((a, b) => Math.abs(b - s.hz) < Math.abs(a - s.hz) ? b : a, sw.rates[0])
     implicitHeight: col.height
+
+    // число без лишних нулей: «1,6» по-русски, «1.6» по-английски
+    function comma(v, digits) { const t = (+v.toFixed(digits)).toString(); return Ui.Lang.en ? t : t.replace(".", ",") }
+    // процент: «160 %» по-русски, «160%» по-английски
+    readonly property string pc: Ui.Lang.en ? "%" : " %"
 
     component Seg: NButton { height: 30 }
     component Label: Text {
@@ -55,8 +61,8 @@ Item {
             width: col.width
             spacing: 14
             Head {
-                width: col.width; num: "01"; title: "РАЗМЕР"
-                info: page.deskW + " × " + page.sw.deskH(page.deskW) + " · как " + page.sw.pct(page.deskW) + " %"
+                width: col.width; num: "01"; title: Ui.Lang.t("РАЗМЕР", "SIZE")
+                info: page.deskW + " × " + page.sw.deskH(page.deskW) + Ui.Lang.t(" · как ", " · as ") + page.sw.pct(page.deskW) + page.pc
             }
             Row {
                 spacing: 24
@@ -77,7 +83,7 @@ Item {
                         }
                         Text {
                             y: big.baselineOffset - baselineOffset
-                            text: "точек"
+                            text: Ui.Lang.t("точек", "points")
                             font.family: DeskStyle.sans
                             font.pixelSize: 12
                             color: DeskStyle.muted
@@ -85,15 +91,15 @@ Item {
                     }
                     Meta {
                         width: sizeCol.width
-                        text: "точка = " + page.sw.comma(page.sw.monitor.w / page.deskW, 2) + " пикселя монитора, как "
-                              + page.sw.pct(page.deskW) + " %\n«Файлы» 1000 × 600 занимают "
-                              + Math.round(600000 / (page.deskW * page.sw.deskH(page.deskW)) * 100) + " % стола"
+                        text: Ui.Lang.t("точка = ", "point = ") + page.comma(page.sw.monitor.w / page.deskW, 2) + Ui.Lang.t(" пикселя монитора, как ", " monitor pixels, as ")
+                              + page.sw.pct(page.deskW) + page.pc + Ui.Lang.t("\n«Файлы» 1000 × 600 занимают ", "\nFiles 1000 × 600 fills ")
+                              + Math.round(600000 / (page.deskW * page.sw.deskH(page.deskW)) * 100) + Ui.Lang.t(" % стола", "% of desktop")
                     }
                     Item {   // крупнее ——— больше места
                         width: sizeCol.width
                         height: 16
-                        Label { id: bigger; text: "КРУПНЕЕ"; height: parent.height; verticalAlignment: Text.AlignVCenter }
-                        Label { id: more; anchors.right: parent.right; text: "БОЛЬШЕ МЕСТА"; height: parent.height; verticalAlignment: Text.AlignVCenter }
+                        Label { id: bigger; text: Ui.Lang.t("КРУПНЕЕ", "LARGER"); height: parent.height; verticalAlignment: Text.AlignVCenter }
+                        Label { id: more; anchors.right: parent.right; text: Ui.Lang.t("БОЛЬШЕ МЕСТА", "MORE SPACE"); height: parent.height; verticalAlignment: Text.AlignVCenter }
                         Line { x: bigger.width + 10; y: 8; width: more.x - 10 - x }
                     }
                     Item {   // засечки
@@ -116,7 +122,7 @@ Item {
                                 Text {
                                     visible: nt.modelData === 1600
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    text: "ОБЫЧНО"
+                                    text: Ui.Lang.t("ОБЫЧНО", "DEFAULT")
                                     font.family: DeskStyle.mono
                                     font.pixelSize: 10
                                     font.letterSpacing: 10 * 0.12
@@ -142,7 +148,7 @@ Item {
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     y: 51
-                                    text: page.sw.pct(nt.modelData) + " %"
+                                    text: page.sw.pct(nt.modelData) + page.pc
                                     font.family: DeskStyle.mono
                                     font.pixelSize: 11
                                     color: nt.on ? DeskStyle.amberA(0.75) : DeskStyle.dim
@@ -165,9 +171,9 @@ Item {
             width: col.width
             spacing: 14
             Head {
-                width: col.width; num: "02"; title: "РЕЗКОСТЬ"
-                info: "кадр " + page.frame[0] + " × " + page.frame[1] + " · ×"
-                      + page.sw.comma(page.sw.monitor.w / page.frame[0], 2) + " до монитора"
+                width: col.width; num: "02"; title: Ui.Lang.t("РЕЗКОСТЬ", "SHARPNESS")
+                info: Ui.Lang.t("кадр ", "frame ") + page.frame[0] + " × " + page.frame[1] + " · ×"
+                      + page.comma(page.sw.monitor.w / page.frame[0], 2) + Ui.Lang.t(" до монитора", " to monitor")
             }
             Row {
                 spacing: 24
@@ -181,7 +187,7 @@ Item {
                     }
                     Meta {
                         width: 300; color: DeskStyle.dim
-                        text: "лупа ×3, примерно; цифры — замер 15 ноября: стол 1600 точек, 75 Гц"
+                        text: Ui.Lang.t("Лупа ×3 · замеры Nothing Phone (1) по кабелю, 1600 точек, 75 Гц", "Loupe ×3 · measured on a Nothing Phone (1) over the cable, 1600 points, 75 Hz")
                     }
                 }
                 Column {
@@ -198,6 +204,7 @@ Item {
                                 required property int index
                                 readonly property bool ok: page.sw.sharpOk(page.deskW, index)
                                 readonly property bool on: page.s.sharp === index
+                                readonly property int frameW: page.sw.frameSize(page.deskW, index)[0]   // настоящая, после округления
                                 readonly property real dy: tileArea.pressed && ok ? 1 : 0
                                 width: (sharpCol.width - 7) / 2
                                 height: 48
@@ -225,9 +232,9 @@ Item {
                                 }
                                 Text {
                                     x: 14; y: 27 + tile.dy
-                                    text: tile.ok ? "кадр " + page.sw.frameOf(tile.index) + " · ×"
-                                                    + page.sw.comma(page.sw.monitor.w / page.sw.frameOf(tile.index), 2)
-                                                  : "не для этого размера"
+                                    text: tile.ok ? Ui.Lang.t("кадр ", "frame ") + tile.frameW + " · ×"
+                                                    + page.comma(page.sw.monitor.w / tile.frameW, 2)
+                                                  : Ui.Lang.t("не для этого размера", "not for this size")
                                     font.family: DeskStyle.mono
                                     font.pixelSize: 12
                                     color: DeskStyle.dim
@@ -244,9 +251,9 @@ Item {
                     Column {
                         width: sharpCol.width
                         Repeater {
-                            model: [["Листание браузера", page.meas ? "новый кадр: " + page.meas.scroll + " %" : "не мерено"],
-                                    ["Сжатие кадра", page.meas ? page.meas.enc + " мс" : "не мерено"],
-                                    ["До экрана, медиана", page.meas ? page.meas.lat + " мс" : "не мерено"]]
+                            model: [[Ui.Lang.t("Листание браузера", "Browser scrolling"), page.meas && page.meas.scroll !== undefined ? Ui.Lang.t("новый кадр: ", "new frames: ") + page.meas.scroll + page.pc : Ui.Lang.t("не мерено", "not measured")],
+                                    [Ui.Lang.t("Сжатие кадра", "Frame encoding"), page.meas ? page.meas.enc + Ui.Lang.t(" мс", " ms") : Ui.Lang.t("не мерено", "not measured")],
+                                    [Ui.Lang.t("До экрана, медиана", "To screen, median"), page.meas ? page.meas.lat + Ui.Lang.t(" мс", " ms") : Ui.Lang.t("не мерено", "not measured")]]
                             delegate: Item {
                                 required property var modelData
                                 required property int index
@@ -275,14 +282,14 @@ Item {
             width: col.width
             spacing: 6
             Head {
-                width: col.width; num: "03"; title: "МОНИТОР"
-                info: page.sw.monitorKnown ? (page.sw.monitor.name || "монитор") + " · " + page.sw.monitor.port
-                                           : "приставка ещё не подключалась"
+                width: col.width; num: "03"; title: Ui.Lang.t("МОНИТОР", "MONITOR")
+                info: page.sw.monitorKnown ? (page.sw.monitor.name || Ui.Lang.t("монитор", "monitor")) + " · " + page.sw.monitor.port
+                                           : Ui.Lang.t("приставка ещё не подключалась", "set-top box not connected yet")
             }
             Item {
                 width: col.width
                 height: 48
-                Label { height: parent.height; verticalAlignment: Text.AlignVCenter; text: "ЧАСТОТА" }
+                Label { height: parent.height; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("ЧАСТОТА", "REFRESH RATE") }
                 Row {
                     x: 160
                     anchors.verticalCenter: parent.verticalCenter
@@ -292,7 +299,7 @@ Item {
                         delegate: Seg {
                             required property int modelData
                             width: 104
-                            text: modelData + " Гц"
+                            text: modelData + Ui.Lang.t(" Гц", " Hz")
                             tone: page.hzOn === modelData ? "on" : "off"
                             onClicked: page.s.hz = modelData
                         }
@@ -305,14 +312,14 @@ Item {
             Item {
                 width: col.width
                 height: 40
-                Label { height: parent.height; verticalAlignment: Text.AlignVCenter; text: "РАЗРЕШЕНИЕ" }
+                Label { height: parent.height; verticalAlignment: Text.AlignVCenter; text: Ui.Lang.t("РАЗРЕШЕНИЕ", "RESOLUTION") }
                 Text {
                     x: 160
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.StyledText
                     text: "<font color=\"" + DeskStyle.text + "\">" + page.sw.monitor.w + " × " + page.sw.monitor.h
-                          + "</font> — родное, всегда: кадр растягивает приставка"
+                          + "</font>" + Ui.Lang.t(" — родное, всегда: кадр растягивает приставка", " — native, always: the set-top box stretches the frame")
                     font.family: DeskStyle.mono
                     font.pixelSize: 12
                     color: DeskStyle.muted
@@ -323,8 +330,10 @@ Item {
             Meta {
                 width: col.width
                 color: DeskStyle.dim
-                text: (page.sw.docked ? "меняется сразу" : "приставка не подключена — поменяется, когда подключится")
-                      + "; размер и резкость перезапускают браузер стола, вкладки вернутся. Окно Mac — своим размером"
+                text: (page.sw.docked ? Ui.Lang.t("меняется сразу", "applies at once")
+                                       : Ui.Lang.t("приставка не подключена — поменяется, когда подключится", "set-top box not connected — will apply when it connects"))
+                      + Ui.Lang.t("; размер и резкость перезапускают браузер стола, вкладки вернутся. Окно Mac — своим размером",
+                                  "; size and sharpness restart the desktop browser, tabs will come back. The Mac window keeps its own size")
             }
         }
     }

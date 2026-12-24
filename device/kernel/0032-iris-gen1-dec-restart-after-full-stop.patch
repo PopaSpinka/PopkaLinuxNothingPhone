@@ -1,0 +1,73 @@
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -236,7 +236,20 @@
+ 			if (!ret)
+ 				ret = iris_wait_for_session_response(inst, false);
+ 
+-			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES, 0);
++			/*
++			 * NAOMI: the session is stopped, nothing is pending in
++			 * the firmware any more. A drain or sequence change left
++			 * over here (stop after the last frame) would make the
++			 * next STREAMON treat the freshly started session as
++			 * paused and send it the output properties: fatal sys
++			 * error (0xdeadbead).
++			 */
++			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES |
++						   IRIS_INST_SUB_FIRST_IPSC |
++						   IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST |
++						   IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST |
++						   IRIS_INST_SUB_INPUT_PAUSE |
++						   IRIS_INST_SUB_OUTPUT_PAUSE, 0);
+ 
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+ 						 VB2_BUF_STATE_ERROR);
+@@ -1125,6 +1138,22 @@
+ 			iris_hfi_gen1_set_bufsize},
+ 	};
+ 
++	/*
++	 * NAOMI: after a seek that stopped both queues the session is started
++	 * again by STREAMON of the input queue, and the stream is the same, so
++	 * the firmware raises no sequence change and keeps running. The SC7280
++	 * gen1 firmware takes the output properties only while it is paused on
++	 * a sequence change: sent to a running session they end in a fatal sys
++	 * error (0xdeadbead). STREAMON of the input queue has just sent the
++	 * same values, so there is nothing to add here.
++	 */
++	if (inst->domain == DECODER && V4L2_TYPE_IS_CAPTURE(plane) &&
++	    inst->state == IRIS_INST_INPUT_STREAMING &&
++	    inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES &&
++	    !(inst->sub_state & (IRIS_INST_SUB_FIRST_IPSC | IRIS_INST_SUB_DRC |
++				 IRIS_INST_SUB_INPUT_PAUSE)))
++		return 0;
++
+ 	if (inst->domain == DECODER) {
+ 		config_params = core->iris_firmware_data->dec_input_config_params_default;
+ 		config_params_size = core->iris_firmware_data->dec_input_config_params_default_size;
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -376,7 +376,22 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	/*
++	 * NAOMI: a seek that stops both queues (GStreamer: STREAMOFF both,
++	 * STREAMON both) ends the firmware session with STOP and
++	 * RELEASE_RESOURCES, but the input internal buffers stay registered
++	 * with the firmware and marked QUEUED here. Creating and setting a
++	 * second set on top of them makes the SC7280 gen1 firmware raise a
++	 * fatal sys error (0xdeadbead) right after the next START. Take the
++	 * old set back first, as the first sequence change does
++	 * (iris_alloc_and_queue_input_int_bufs()) and as venus does when it
++	 * unloads resources. Only when the session is not loaded: a flush of
++	 * the input queue alone (Chromium) keeps its buffers as before.
++	 */
++	if (!(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES))
++		ret = iris_alloc_and_queue_input_int_bufs(inst);
++	else
++		ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	if (ret)
+ 		return ret;
+ 

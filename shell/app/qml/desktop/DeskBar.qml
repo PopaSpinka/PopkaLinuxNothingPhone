@@ -246,8 +246,11 @@ Item {
             onPlusClicked: bar.term.plus()
         }
     }
+    // Лента вкладок браузера на панели — заведена, пока окно браузера есть, а не только в режиме панели: её сборка
+    // (вкладки, строка адреса) стоила 8 мс из 16 в щелчке «в панель» (tools/desk-dock, PROF=1; 14 декабря 2026)
     Loader {
-        active: bar.webTabsShown
+        active: bar.web !== null && bar.webOpen > 0
+        visible: bar.webTabsShown
         x: bar.webTabsLeft; y: bar.by
         width: bar.webTabsRight - bar.webTabsLeft
         sourceComponent: WebStrip {

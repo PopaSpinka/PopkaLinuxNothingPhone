@@ -111,7 +111,7 @@ Item {
         font.family: DeskStyle.mono
         font.pixelSize: 12
         font.letterSpacing: 11.5 * 0.08
-        text: pop.bt.powered ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН"
+        text: pop.bt.powered ? Ui.Lang.t("ВКЛЮЧЁН", "ON") : Ui.Lang.t("ВЫКЛЮЧЕН", "OFF")
     }
     readonly property real powerW: pop.available ? Math.ceil(powerText.implicitWidth) + 3 + 2 * 10 + 2 : 0
     readonly property int btnH: DeskStyle.plateH + 6
@@ -200,9 +200,10 @@ Item {
         readonly property bool failed: !modelData.connected && pop.errors[modelData.address] !== undefined
         readonly property bool hover: !busy && area.containsMouse
         // справа: код спаривания, у найденных — сигнал, у своих — заряд (с 1.43 НаомиОС)
-        readonly property string side: code !== "" ? "код " + code
-            : !busy && !mine ? (modelData.rssi <= -999 ? "сигнал пропал" : modelData.rssi >= -60 ? "сигнал хороший"
-                                : modelData.rssi >= -75 ? "сигнал средний" : "сигнал слабый")
+        readonly property string side: code !== "" ? Ui.Lang.t("код ", "code ") + code
+            : !busy && !mine ? (modelData.rssi <= -999 ? Ui.Lang.t("сигнал пропал", "signal lost")
+                                : modelData.rssi >= -60 ? Ui.Lang.t("сигнал хороший", "signal good")
+                                : modelData.rssi >= -75 ? Ui.Lang.t("сигнал средний", "signal fair") : Ui.Lang.t("сигнал слабый", "signal weak"))
             : !busy && modelData.battery >= 0 ? modelData.battery + "%" : ""
         readonly property real nameRight: 256 - 8 - (side !== "" ? Math.ceil(sideText.implicitWidth) + 12 : busy ? 22 : 0)
         width: 256
@@ -269,7 +270,8 @@ Item {
         width: 256
         Hint {
             visible: !pop.on
-            text: pop.available ? "bluetooth выключен — включите кнопкой справа" : "bluetooth недоступен — служба телефона не отвечает"
+            text: pop.available ? Ui.Lang.t("bluetooth выключен — включите кнопкой справа", "bluetooth is off — turn it on with the button on the right")
+                                : Ui.Lang.t("bluetooth недоступен — служба телефона не отвечает", "bluetooth unavailable — the phone service is not responding")
         }
         Repeater {   // свои — сразу под шильдиком, без заголовка
             model: pop.on ? pop.mine : []
@@ -277,7 +279,7 @@ Item {
         }
         Hint {
             visible: pop.on && pop.mine.length === 0 && !pop.bt.discovering && pop.found.length === 0
-            text: "устройств нет — найдите их значком поиска"
+            text: Ui.Lang.t("устройств нет — найдите их значком поиска", "no devices — find them with the search icon")
         }
         Item {   // «НАЙДЕНЫ РЯДОМ» (draw_subplate): моно 11,5 (у Qt — 12) тускло, разрядка .18, линия до края
             visible: pop.on && (pop.bt.discovering || pop.found.length > 0)
@@ -288,7 +290,7 @@ Item {
                 y: 14
                 height: DeskStyle.plateH
                 verticalAlignment: Text.AlignVCenter
-                text: "НАЙДЕНЫ РЯДОМ"
+                text: Ui.Lang.t("НАЙДЕНЫ РЯДОМ", "FOUND NEARBY")
                 font.family: DeskStyle.mono
                 font.pixelSize: 12
                 font.letterSpacing: 11.5 * 0.18
@@ -304,7 +306,7 @@ Item {
         Hint {
             visible: pop.on && pop.bt.discovering && pop.found.length === 0
             above: 6; below: 8
-            text: "включите на устройстве режим сопряжения — оно появится здесь"
+            text: Ui.Lang.t("включите на устройстве режим сопряжения — оно появится здесь", "put the device in pairing mode — it will show up here")
         }
         Repeater {
             model: pop.on ? pop.found : []

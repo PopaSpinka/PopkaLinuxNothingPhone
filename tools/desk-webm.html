@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Проверка WebM на рабочем столе</title>
+<style>
+body { margin:0; background:#111; color:#eee; font:18px monospace }
+video { width:100vw; height:100vh; display:block }
+pre { position:absolute; top:0; left:1em; background:#111e; padding:1em }
+</style>
+<video muted playsinline></video>
+<pre id="log"></pre>
+<script>
+// test.webm рядом с этой страницей. Команда создания файла в docs/DESKTOP.md.
+const video = document.querySelector("video")
+const log = document.querySelector("#log")
+const results = []
+function report(label) {
+    const q = video.getVideoPlaybackQuality()
+    results.push({label, time: video.currentTime, frames: q.totalVideoFrames, dropped: q.droppedVideoFrames})
+    log.textContent += label + " · " + video.currentTime.toFixed(3) + " с · " +
+        q.totalVideoFrames + " кадров · пропущено " + q.droppedVideoFrames + "\n"
+}
+function waitFor(event, timeout) {
+    return new Promise((resolve, reject) => {
+        const done = e => {
+            clearTimeout(timer)
+            video.removeEventListener(event, done)
+            video.removeEventListener("error", done)
+            if (e?.type === event) resolve()
+            else reject(new Error(video.error?.message || "тайм-аут " + event))
+        }
+        const timer = setTimeout(done, timeout)
+        video.addEventListener(event, done)
+        video.addEventListener("error", done)
+    })
+}
+async function run() {
+    // Сначала загрузить целиком, чтобы перемотка не зависела от HTTP Range.
+    const response = await fetch("test.webm")
+    if (!response.ok) throw new Error("HTTP " + response.status)
+    const url = URL.createObjectURL(await response.blob())
+    try {
+        const ready = waitFor("loadedmetadata", 5000)
+        video.src = url
+        await ready
+        if (!(video.duration > 4 && video.duration < 90)) throw new Error("проверьте длительность")
+        for (const start of [0, 0.25, 0.75]) {
+            if (start) {
+                const seek = waitFor("seeked", 6000)
+                video.currentTime = video.duration * start
+                await seek
+                report("Переход")
+            }
+            await Promise.all([waitFor("ended", Math.ceil(video.duration * 1000) + 6000), video.play()])
+            if (video.currentTime < video.duration - 0.05) throw new Error("ранняя остановка")
+            report("Конец")
+        }
+        document.title = "PASS"
+    } finally {
+        URL.revokeObjectURL(url)
+    }
+}
+run().catch(err => { report(err.message); document.title = "FAIL" })
+</script>
+</html>

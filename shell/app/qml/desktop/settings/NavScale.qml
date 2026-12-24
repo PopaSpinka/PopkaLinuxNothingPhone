@@ -4,6 +4,7 @@
 // 220 мс, без отскока) и название янтарём; раздел открытого подраздела — светлым, под мышью — светлым. Узко — названия
 // обрезаются многоточием.
 import QtQuick
+import Naomi.Ui as Ui
 import ".."
 
 Item {
@@ -12,11 +13,10 @@ Item {
     signal pick(string id)
     // разделы и подразделы — по порядку; main — раздел (под ним — его подразделы)
     readonly property var items: [
-        { id: "screen", name: "Экран", main: true }, { id: "wall", name: "Обои" }, { id: "lock", name: "Без дока" },
-        { id: "mouse", name: "Мышь", main: true }, { id: "more", name: "Подробно" },
-        { id: "touch", name: "Трекпад", main: true },
-        { id: "battery", name: "Батарея", main: true }, { id: "health", name: "Здоровье" },
-        { id: "pad", name: "Геймпад", main: true }]
+        { id: "screen", name: Ui.Lang.t("Экран", "Display"), main: true }, { id: "wall", name: Ui.Lang.t("Обои", "Wallpaper") }, 
+        { id: "lock", name: Ui.Lang.t("Без дока", "Undocked") },
+        { id: "mouse", name: Ui.Lang.t("Мышь", "Mouse"), main: true }, { id: "more", name: Ui.Lang.t("Подробно", "Details") },
+        { id: "pad", name: Ui.Lang.t("Геймпад", "Gamepad"), main: true }]
     readonly property int mainH: 34
     readonly property int subH: 28
     readonly property int groupGap: 6

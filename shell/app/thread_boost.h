@@ -13,3 +13,5 @@ void boostDisplayThreads(QQuickWindow *window);
 // главному потоку — место в очереди процессора выше потоков программ: он пересылает касания (thread_boost.cpp)
 class QObject;
 void boostMainThread(QObject *owner);
+// потокам, через которые идёт кадр стола (служба трансляции, видеодрайвер), — то же место в очереди
+void boostDeskThreads();

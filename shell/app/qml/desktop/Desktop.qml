@@ -5,6 +5,7 @@
 // Ширина — 1280 точек (кадр 1920), высота — под окно на Mac, от 720 до 960 («Форма стола»); мышь и клавиатура — с Mac.
 import QtQuick
 import QtCore
+import Naomi.Ui as Ui
 import "android"
 import "files"
 import "game"
@@ -30,7 +31,7 @@ Item {
     Image {
         anchors.fill: parent
         visible: naomiFiles.wallpaper !== ""
-        source: deskWallpaper + (naomiFiles.wallpaperVersion ? "?" + naomiFiles.wallpaperVersion : "")
+        source: !visible ? "" : deskWallpaper + (naomiFiles.wallpaperVersion ? "?" + naomiFiles.wallpaperVersion : "")
         fillMode: Image.PreserveAspectCrop   // как в bcdesk: вписать с обрезкой
         sourceSize.width: width * naomiDesk.scale
         asynchronous: true
@@ -68,7 +69,7 @@ Item {
     // ---------- окна ----------
     Item {
         id: windows
-        z: naomiWeb.fullscreen && desk.webShown ? 1010 : 0   // видео на весь экран — поверх панели
+        z: deskWeb.fullscreen && desk.webShown ? 1010 : 0   // видео на весь экран — поверх панели
         y: DeskStyle.panelH
         width: parent.width
         height: parent.height - y
@@ -310,8 +311,6 @@ Item {
                   lines: mouseSettings.lines, smooth: mouseSettings.smooth, soft: mouseSettings.soft,
                   wheelAccel: mouseSettings.wheelAccel })
     }
-    // Трекпад приставки («Настройки» → «Трекпад»; docs/PI.md, «Трекпад как на Mac»): ~/.config/naomi/desktop/
-    // trackpad.conf, зрителю — сообщением Pad (naomiStream.trackpad); по умолчанию — как трекпад на Mac пользователя.
     // НОВОЕ — ТОЛЬКО В КОНЕЦ (см. ниже)
     Settings {
         id: touchSettings
@@ -363,8 +362,11 @@ Item {
         location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/naomi/desktop/screen.conf"
         category: "screen"
         property int deskWidth: 1600    // ширина стола, точки (высота — по пропорциям монитора)
-        property int sharp: 2           // резкость: кадр — ¾, 27/32, 15/16 или вся ширина монитора (0…3)
-        property int hz: 60             // частота монитора (ближайшая из его режимов)
+        // резкость: кадр — ¾, 27/32, 15/16 или вся ширина монитора (0…3). По умолчанию ¾ (2048 × 1152 на мониторе
+        // 2560 × 1440): на всей ширине кодер телефона не успевает за 75 к/с (13,0 мс на кадр при периоде 13,3 —
+        // docs/DESKTOP.md, «Ровные 75 кадров»); выбор в «Настройках» → «Экран» остаётся
+        property int sharp: 0
+        property int hz: 75             // частота монитора (ближайшая из его режимов)
         property bool clock: true       // без дока: часы на обоях
         property int clockX: 275        // где они: левый верх надписи, 1/10000 ширины монитора (44 точки стола 1600)
         property int clockY: 378        // и высоты (34 точки стола 900)
@@ -415,7 +417,7 @@ Item {
             return
         }
         const w = settingsWindowComponent.createObject(windows, {
-            cfg: mouseSettings, screen: screenSettings, pad: padSettings, touch: touchSettings, desk: desk, area: windows,
+            cfg: mouseSettings, screen: screenSettings, pad: padSettings, desk: desk, area: windows,
             y: 24 })
         w.x = Math.round((windows.width - w.width) / 2)   // ширина — по панели слева (её тянут, SettingsWindow)
         w.activated.connect(() => raise(w))
@@ -446,9 +448,9 @@ Item {
                 return
             webMenu.tabId = id
             webMenu.show(desk.pointer.x, desk.pointer.y, [
-                { text: t.pinned ? "Открепить" : "Закрепить", tone: "on", action: "pin" },
-                { text: "Дублировать", tone: "off", action: "duplicate" },
-                { text: "Закрыть вкладку", tone: "bad", action: "close" }])
+                { text: t.pinned ? Ui.Lang.t("Открепить", "Unpin") : Ui.Lang.t("Закрепить", "Pin"), tone: "on", action: "pin" },
+                { text: Ui.Lang.t("Дублировать", "Duplicate"), tone: "off", action: "duplicate" },
+                { text: Ui.Lang.t("Закрыть вкладку", "Close tab"), tone: "bad", action: "close" }])
         }
     }
     Settings {
@@ -482,14 +484,14 @@ Item {
         windowsTick
         let top = null
         for (const w of windows.children) {
-            const panel = w.android || w.game ? w.panelMode : w === webWindow ? webSettings.panel && !naomiWeb.fullscreen
+            const panel = w.android || w.game ? w.panelMode : w === webWindow ? webSettings.panel && !deskWeb.fullscreen
                         : w === termWindow && termSettings.panel
             if (panel && !w.closing && !w.minimized && w.visible && (!top || w.z > top.z))
                 top = w
         }
         return top
     }
-    readonly property bool webPanel: webShown && webSettings.panel && !naomiWeb.fullscreen && panelTop === webWindow
+    readonly property bool webPanel: webShown && webSettings.panel && !deskWeb.fullscreen && panelTop === webWindow
     Component { id: webWindowComponent; WebWindow {} }
     function activateWeb() {
         if (!webWindow) {
@@ -544,7 +546,7 @@ Item {
             w.downloadActivated.connect((d) => {
                 if (d.state === "completed")
                     openFiles(d.path.substring(0, d.path.lastIndexOf("/")))
-                naomiWeb.send({ type: "dismiss-download", id: d.id })
+                deskWeb.send({ type: "dismiss-download", id: d.id })
             })
             w.minimizedChanged.connect(() => {
                 ++windowsTick
@@ -599,10 +601,10 @@ Item {
                 return
             termMenu.tabId = id
             termMenu.show(desk.pointer.x, desk.pointer.y, [
-                { text: t.pinned ? "Открепить" : "Закрепить", tone: "on", action: "pin" },
-                { text: "Переименовать", tone: "off", action: "rename" },
-                { text: "Дублировать", tone: "off", action: "duplicate" },
-                { text: "Закрыть вкладку", tone: "bad", action: "close" }])
+                { text: t.pinned ? Ui.Lang.t("Открепить", "Unpin") : Ui.Lang.t("Закрепить", "Pin"), tone: "on", action: "pin" },
+                { text: Ui.Lang.t("Переименовать", "Rename"), tone: "off", action: "rename" },
+                { text: Ui.Lang.t("Дублировать", "Duplicate"), tone: "off", action: "duplicate" },
+                { text: Ui.Lang.t("Закрыть вкладку", "Close tab"), tone: "bad", action: "close" }])
         }
     }
     Settings {
@@ -670,8 +672,8 @@ Item {
         w.textMenu.connect(() => {
             termMenu.tabId = -1
             termMenu.show(desk.pointer.x, desk.pointer.y, [
-                { text: "Копировать", tone: w.view.hasSelection ? "on" : "off", action: "copy" },
-                { text: "Вставить", tone: "off", action: "paste" }])
+                { text: Ui.Lang.t("Копировать", "Copy"), tone: w.view.hasSelection ? "on" : "off", action: "copy" },
+                { text: Ui.Lang.t("Вставить", "Paste"), tone: "off", action: "paste" }])
         })
         w.minimizedChanged.connect(() => {
             ++windowsTick
@@ -769,7 +771,7 @@ Item {
     function startGame(game) {
         const args = naomiGames.command(game.path)
         if (!args.length) {
-            volumeOsd.showMessage("ИГРЫ", "ЭМУЛЯТОР НЕ СОБРАН", "tools/naomi cores")
+            volumeOsd.showMessage(Ui.Lang.t("ИГРЫ", "GAMES"), Ui.Lang.t("ЭМУЛЯТОР НЕ СОБРАН", "EMULATOR NOT BUILT"), "tools/naomi cores")
             return
         }
         gameNow = game
@@ -842,7 +844,7 @@ Item {
         gameNow = null
         ++windowsTick
         if (failed)
-            volumeOsd.showMessage("ИГРЫ", "НЕ ЗАПУСТИЛАСЬ", name)
+            volumeOsd.showMessage(Ui.Lang.t("ИГРЫ", "GAMES"), Ui.Lang.t("НЕ ЗАПУСТИЛАСЬ", "DID NOT START"), name)
         if (gameNext) {
             const next = gameNext
             gameNext = null
@@ -1137,7 +1139,7 @@ Item {
         for (const a of androidPanel)
             add({ key: "android:" + a.pkg, pkg: a.pkg, name: a.name })
         if (termWindow && !termWindow.closing && naomiTerm.running)
-            add({ key: "term", term: true, name: "Терминал" })
+            add({ key: "term", term: true, name: Ui.Lang.t("Терминал", "Terminal") })
         for (const [pid, app] of [[webPid, "web"], [claudePid, "claude"], [gamePid, "game"]])
             if (pid > 0)
                 add({ key: "pid:" + pid, pid: pid, name: forceName(pid, null, gamePid === pid && gameIsWin ? "win" : app) })
@@ -1246,7 +1248,7 @@ Item {
     function androidName(pkg) {
         const a = naomiAndroid.apps.find(o => o.pkg === pkg)
         return a ? a.name : pkg === "com.android.vending" ? "Google Play"
-                          : pkg === "com.android.settings" ? "Настройки Android" : pkg
+                          : pkg === "com.android.settings" ? Ui.Lang.t("Настройки Android", "Android Settings") : pkg
     }
     // строка «03 ANDROID», «Настройки» Android, Google Play: окна есть — показать (свёрнутые тоже), последнее сверху;
     // нет — открыть (Android выключен — naomiAndroid включит его сам)
@@ -1458,15 +1460,15 @@ Item {
     }
     // правый щелчок по странице — меню страницы у курсора (только окно на виду и в фокусе)
     Connections {
-        target: naomiWeb
+        target: deskWeb
         function onContextMenu(tab) {
             if (!desk.webShown || !web.tabs.some(t => t.id === tab))
                 return
             webMenu.tabId = tab
             webMenu.show(desk.pointer.x, desk.pointer.y, [
-                { text: "Назад", tone: "off", action: "back" },
-                { text: "Вперёд", tone: "off", action: "forward" },
-                { text: "Обновить", tone: "off", action: "reload" }])
+                { text: Ui.Lang.t("Назад", "Back"), tone: "off", action: "back" },
+                { text: Ui.Lang.t("Вперёд", "Forward"), tone: "off", action: "forward" },
+                { text: Ui.Lang.t("Обновить", "Reload"), tone: "off", action: "reload" }])
         }
         function onFieldRequested(text) {
             if (desk.webWindow && !desk.webShown)
@@ -1479,7 +1481,7 @@ Item {
         }
         function onOpenRequested(url) { desk.openLink(url) }
         function onConnectedChanged() {
-            if (naomiWeb.connected && desk.linkPending) {
+            if (deskWeb.connected && desk.linkPending) {
                 const url = desk.linkPending
                 desk.linkPending = ""
                 desk.openLink(url)
@@ -1490,13 +1492,13 @@ Item {
     // окно наверх; нет — запустить и открыть, как только он на связи
     property string linkPending: ""
     function openLink(url) {
-        if (!naomiWeb.connected) {
+        if (!deskWeb.connected) {
             linkPending = url
             if (webPid < 0)
                 webPid = naomiApps.launch("web", naomiDesk.scale)
             return
         }
-        naomiWeb.send({ type: "open", url: url, newTab: true })
+        deskWeb.send({ type: "open", url: url, newTab: true })
         if (webWindow) {
             raise(webWindow)
             webWindow.takeFocus()
@@ -1518,7 +1520,8 @@ Item {
     // ---------- перетаскивание файлов между окнами ----------
     property var dragPaths: []
     property var dragInfo: null
-    property point dragPos
+    property real dragX: 0   // числами, а не точкой: docs/DESKTOP.md, «Шаг мыши дорожал по ходу движения»
+    property real dragY: 0
     function windowAt(p) {   // верхнее видимое окно под точкой стола (окно Android — только его слои)
         let best = null
         for (const w of windows.children) {
@@ -1536,7 +1539,7 @@ Item {
         dragInfo = info
     }
     function dragMove(p) {
-        dragPos = p
+        dragX = p.x; dragY = p.y
         const target = windowAt(p)
         for (const w of windows.children)
             w.dragOver(w === target ? w.mapFromItem(desk, p.x, p.y) : null)
@@ -1552,8 +1555,8 @@ Item {
     }
     Item {   // у мыши — значок первого и число
         visible: desk.dragPaths.length > 0 && desk.dragInfo !== null
-        x: desk.dragPos.x - 24
-        y: desk.dragPos.y - 18
+        x: desk.dragX - 24
+        y: desk.dragY - 18
         z: 1000
         FileIcon {
             k: 0.5
@@ -1601,11 +1604,11 @@ Item {
         onPicked: (action) => {
             if (action === "pin") {
                 const t = web.tabs.find(o => o.id === tabId)
-                naomiWeb.send({ type: "pin", id: tabId, pinned: !(t && t.pinned) })
+                deskWeb.send({ type: "pin", id: tabId, pinned: !(t && t.pinned) })
             } else if (action === "close") {
                 web.close(tabId)
             } else {
-                naomiWeb.send({ type: action, id: tabId })
+                deskWeb.send({ type: action, id: tabId })
             }
         }
         onDismissed: if (desk.webWindow && desk.webShown && !web.focused) desk.webWindow.takeFocus()
@@ -1638,7 +1641,7 @@ Item {
         z: 1005
         st: web
         onOpened: (url) => {
-            naomiWeb.send({ type: "open", url: url, newTab: !!(web.activeTab && web.activeTab.pinned) })
+            deskWeb.send({ type: "open", url: url, newTab: !!(web.activeTab && web.activeTab.pinned) })
             if (desk.webWindow)
                 desk.raise(desk.webWindow)
         }
@@ -1695,7 +1698,10 @@ Item {
     property bool monitorBuilt: false
     // куда монитор оттащили (левый верх, точки стола); не таскали — под индикатором. Помнится, пока жива оболочка
     property bool monitorMoved: false
-    property point monitorAt
+    // два числа, а не точка: значение-точку привязки x и y читали бы на каждом шаге мыши, и каждое чтение оставляло бы
+    // подписку до уборки памяти (docs/DESKTOP.md, «Шаг мыши дорожал по ходу движения»)
+    property real monitorAtX: 0
+    property real monitorAtY: 0
     onMonitorOpenChanged: if (monitorOpen) monitorBuilt = true
     readonly property bool monitorAvailable: naomiStream.audio
     readonly property string soundOut: naomiPhone.audio.output
@@ -1825,7 +1831,7 @@ Item {
     }
     Connections {   // клавиши громкости клавиатуры приставки; клавиши яркости — приставка ответила, какая стала
         target: naomiStream
-        function onBrightnessShown(percent) { volumeOsd.showLevel("ЯРКОСТЬ", percent) }
+        function onBrightnessShown(percent) { volumeOsd.showLevel(Ui.Lang.t("ЯРКОСТЬ", "BRIGHTNESS"), percent) }
         function onVolumeKey(step) {
             desk.soundStep(step)
             if (!desk.soundOpen)
@@ -1872,7 +1878,7 @@ Item {
                 naomiFiles.pin(path.substring(0, path.lastIndexOf("/")))
             shotThumb.show(path, thumb, size)
         }
-        function onFailed(why) { volumeOsd.showMessage("СКРИНШОТ", "НЕ ПОЛУЧИЛСЯ", why) }
+        function onFailed(why) { volumeOsd.showMessage(Ui.Lang.t("СКРИНШОТ", "SCREENSHOT"), Ui.Lang.t("НЕ ПОЛУЧИЛСЯ", "FAILED"), why) }
     }
     ShotThumb {
         id: shotThumb
@@ -1900,10 +1906,12 @@ Item {
         opacity: desk.chromeIn
     }
     property var preview: null
-    Component { id: previewComponent; PreviewWindow {} }
+    property var previewComponent: null
     function openPreview(source, path) {
         if (!path)
             return
+        if (typeof naomiPreview === "undefined") return
+        if (!previewComponent) previewComponent = Qt.createComponent("preview/PreviewWindow.qml")
         if (!preview)
             preview = previewComponent.createObject(previewArea, { desk: desk, area: previewArea, parked: true })
         preview.open(source, path)
@@ -1920,8 +1928,8 @@ Item {
     }
     Connections {   // зритель ушёл, стол ушёл (приставка без дока) — видео на паузу
         target: naomiStream
-        function onConnectedChanged() { if (!naomiStream.connected) naomiPreview.video.pause() }
-        function onDeskAwayChanged() { if (naomiStream.deskAway) naomiPreview.video.pause() }
+        function onConnectedChanged() { if (preview && !naomiStream.connected) naomiPreview.video.pause() }
+        function onDeskAwayChanged() { if (preview && naomiStream.deskAway) naomiPreview.video.pause() }
     }
 
     // ---------- меню N, окна звука, Bluetooth и «Интернет», панель ----------
@@ -1952,16 +1960,18 @@ Item {
         readonly property real homeX: Math.max(DeskStyle.popGap, Math.min(desk.width - 8 - width, bar.netRight + 6 - width))
         readonly property real homeY: DeskStyle.panelH + DeskStyle.popGap
         x: !desk.monitorMoved ? homeX
-           : Math.max(DeskStyle.popGap, Math.min(desk.width - DeskStyle.popGap - width, desk.monitorAt.x))
+           : Math.max(DeskStyle.popGap, Math.min(desk.width - DeskStyle.popGap - width, desk.monitorAtX))
         y: !desk.monitorMoved ? homeY
-           : Math.max(homeY, Math.min(desk.height - DeskStyle.popGap - height, desk.monitorAt.y))
+           : Math.max(homeY, Math.min(desk.height - DeskStyle.popGap - height, desk.monitorAtY))
         source: "MonitorPopover.qml"
         Connections {
             target: monitorLoader.item
             function onMovedTo(x, y) {
                 if (!desk.monitorMoved && Math.abs(x - monitorLoader.homeX) < 3 && Math.abs(y - monitorLoader.homeY) < 3)
                     return   // щелчок с дрожанием руки — не перенос
-                desk.monitorAt = Qt.point(x, y)
+                const s = naomiDesk.pixelScale > 0 ? naomiDesk.pixelScale : 1   // на целые пиксели кадра, как окна
+                desk.monitorAtX = Math.round(x * s) / s
+                desk.monitorAtY = Math.round(y * s) / s
                 desk.monitorMoved = true
             }
             function onHome() { desk.monitorMoved = false }
@@ -2127,7 +2137,7 @@ Item {
         onWebCloseClicked: (mods) => {
             menuOpen = false
             if (mods & Qt.ShiftModifier)
-                naomiWeb.send({ type: "quit" })
+                deskWeb.send({ type: "quit" })
             else if (desk.webWindow)
                 desk.webWindow.minimized = true
         }

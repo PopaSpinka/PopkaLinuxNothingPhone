@@ -8,3 +8,8 @@ add_library(naomi-preview STATIC
     video_plane.cpp video_plane.h)
 target_include_directories(naomi-preview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(naomi-preview PUBLIC Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Quick PkgConfig::GST)
+if(NAOMI_MAINLINE)
+    pkg_check_modules(GSTVIDEO REQUIRED IMPORTED_TARGET gstreamer-video-1.0>=1.28)
+    target_compile_definitions(naomi-preview PRIVATE NAOMI_PREVIEW_IRIS)
+    target_link_libraries(naomi-preview PRIVATE PkgConfig::GSTVIDEO)
+endif()
